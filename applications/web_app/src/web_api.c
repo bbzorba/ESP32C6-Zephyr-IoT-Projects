@@ -75,6 +75,7 @@ struct status_json {
 	char fw[16];
 	bool fw_confirmed;
 	char bl[24];
+	char reset[16];
 	bool chip_ok;
 	double chip_temp_c;
 	double cpu_load_pct;
@@ -116,6 +117,7 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct status_json, fw, JSON_TOK_STRING_BUF),
 	JSON_OBJ_DESCR_PRIM(struct status_json, fw_confirmed, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct status_json, bl, JSON_TOK_STRING_BUF),
+	JSON_OBJ_DESCR_PRIM(struct status_json, reset, JSON_TOK_STRING_BUF),
 	JSON_OBJ_DESCR_PRIM(struct status_json, chip_ok, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct status_json, chip_temp_c, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct status_json, cpu_load_pct, JSON_TOK_DOUBLE_FP),
@@ -168,6 +170,7 @@ static void fill_status(void)
 	strncpy(status.fw, ota_version(), sizeof(status.fw) - 1);
 	status.fw_confirmed = ota_confirmed();
 	strncpy(status.bl, bl_update_result(), sizeof(status.bl) - 1);
+	strncpy(status.reset, ota_reset_cause(), sizeof(status.reset) - 1);
 
 	sensors_get(&r);
 	status.chip_ok = r.chip_ok;

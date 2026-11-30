@@ -31,6 +31,13 @@ config APP_MQTT_TOPIC_PREFIX
 	help
 	  Must match the topic in the website's live page.
 
+config APP_SNTP_SERVER
+	string "SNTP server for the clock"
+	default "pool.ntp.org"
+	help
+	  Unix time for the "ts" field of the MQTT state message
+	  (src/wallclock.c). Synced after Wi-Fi comes up, then every 6 hours.
+
 endmenu
 
 source "Kconfig.zephyr"

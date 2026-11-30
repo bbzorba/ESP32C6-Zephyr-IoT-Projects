@@ -18,6 +18,8 @@ target_sources(app PRIVATE
   src/bme688.c
   src/nodes.c
   src/mqtt_pub.c
+  src/wallclock.c
+  src/history.c
   src/ota.c
   src/bl_update.c
   src/web_api.c

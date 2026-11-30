@@ -130,7 +130,21 @@ no change on the hub or the website. Example client:
 | Topic | Content |
 |---|---|
 | `bbzorba/home-hub/v1/state` | hub, BME688, all nodes (JSON), every 10 s |
-| `bbzorba/home-hub/v1/status` | `online`; last will `offline` |
+| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure), after each 5 min; read back after a restart |
+| `bbzorba/home-hub/v1/status` | `online` (again every minute); last will `offline` |
+
+`hub.reset` is why the chip last restarted (`power-on`, `brownout`,
+`software` = Wi-Fi watchdog, OTA or a crash, `panic`, `watchdog`, `reset pin`); the
+same value is in `/api/status` as `reset`.
+
+`state` starts with `"ts"`: when the readings were taken, in Unix seconds
+(UTC), from a clock synced over SNTP (`CONFIG_APP_SNTP_SERVER`, default
+`pool.ntp.org`) after Wi-Fi comes up and every 6 h. Until the first sync
+`ts` is left out and the live page uses the arrival time.
+
+```json
+{"ts":1764424800,"hub":{...},"env":{...},"nodes":{...}}
+```
 
 **mcumgr**: UDP 1337, groups OS and image (no authentication; LAN only).
 
@@ -145,6 +159,8 @@ no change on the hub or the website. Example client:
 | `src/nodes.c` | client node reports |
 | `src/web_api.c` | HTTP server, JSON API |
 | `src/mqtt_pub.c` | MQTT publisher |
+| `src/wallclock.c` | Unix time over SNTP for the MQTT `ts` field |
+| `src/history.c` | 24 h of 5-minute averages for the MQTT `history` topic |
 | `src/ota.c` | confirms the running image |
 | `src/bl_update.c` | installs a staged bootloader |
 | `src/static_web_resources/index.html` | dashboard (gzipped into flash) |

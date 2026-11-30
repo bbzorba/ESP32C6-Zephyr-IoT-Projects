@@ -3,8 +3,13 @@
  * https://bbzorba.github.io/live (the page subscribes over WebSocket).
  *
  * Topics (all retained, so a new visitor gets the latest at once):
- *   <prefix>/state   JSON with hub, BME688 and node readings, every 10 s
- *   <prefix>/status  "online" while connected; the broker publishes the
+ *   <prefix>/state   JSON with hub, BME688 and node readings, every 10 s;
+ *                    "ts" is the sample time in Unix seconds (UTC), sent
+ *                    once the clock is synced over SNTP (wallclock.c)
+ *   <prefix>/history the last 24 h as 5-minute averages (history.c), after
+ *                    each completed bucket; read back once after connecting
+ *                    so a restart doesn't wipe it
+ *   <prefix>/status  "online" while connected, repeated every minute; the broker publishes the
  *                    last will "offline" if the hub drops off for longer
  *                    than 1.5x the keepalive
  *
@@ -33,14 +38,20 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 
 #define TOPIC_STATE   CONFIG_APP_MQTT_TOPIC_PREFIX "/state"
 #define TOPIC_STATUS  CONFIG_APP_MQTT_TOPIC_PREFIX "/status"
+#define TOPIC_HISTORY CONFIG_APP_MQTT_TOPIC_PREFIX "/history"
 #define RETRY_AFTER   K_SECONDS(30)
 #define CONNACK_WAIT_MS 5000
+/* "online" again every minute: after a quick replug the broker can fire the
+ * old connection's last will ("offline") after our new "online"
+ */
+#define ONLINE_EVERY_S  60
 
 struct hub_json {
 	double chip_temp_c;
 	double cpu_load_pct;
 	uint32_t uptime_s;
 	int32_t rssi;
+	const char *reset;
 };
 
 struct env_json {
@@ -55,6 +66,7 @@ static const struct json_obj_descr hub_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct hub_json, cpu_load_pct, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, uptime_s, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, rssi, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct hub_json, reset, JSON_TOK_STRING),
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -70,7 +82,18 @@ static struct zsock_pollfd fds[1];
 static uint8_t rx_buf[256];
 static uint8_t tx_buf[512];
 static char payload[4 * 1400 + 512];
+static char hist_buf[8192];     /* history out, and our retained history in */
 static bool connected;
+static bool restore_pending;    /* subscribed to our own history, waiting for it */
+static bool unsubscribe_due;
+static uint32_t online_sent_at;
+static atomic_t last_ok_s;      /* uptime of the last good state publish, 0 = none */
+
+static struct mqtt_topic history_topic = {
+	.topic = { .utf8 = (uint8_t *)TOPIC_HISTORY, .size = sizeof(TOPIC_HISTORY) - 1 },
+	.qos = MQTT_QOS_0_AT_MOST_ONCE,
+};
+static struct mqtt_subscription_list history_sub = { .list = &history_topic, .list_count = 1 };
 
 static K_SEM_DEFINE(publish_sem, 0, 1);
 
@@ -79,6 +102,11 @@ static struct mqtt_topic will_topic = {
 	.qos = MQTT_QOS_0_AT_MOST_ONCE,
 };
 static struct mqtt_utf8 will_message = MQTT_UTF8_LITERAL("offline");
+
+uint32_t mqtt_pub_last_ok(void)
+{
+	return atomic_get(&last_ok_s);
+}
 
 void mqtt_pub_trigger(void)
 {
@@ -97,6 +125,32 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 	case MQTT_EVT_DISCONNECT:
 		connected = false;
 		break;
+	case MQTT_EVT_PUBLISH: {
+		/* Only <prefix>/history is subscribed: our own retained copy,
+		 * read once after connecting to refill the charts after a restart
+		 */
+		size_t len = evt->param.publish.message.payload.len;
+
+		if (len < sizeof(hist_buf) &&
+		    mqtt_readall_publish_payload(c, (uint8_t *)hist_buf, len) == 0) {
+			if (restore_pending) {
+				history_restore(hist_buf, len);
+			}
+		} else {
+			/* Too big for us: read and drop it so the stream stays in sync */
+			while (len > 0) {
+				size_t n = MIN(len, sizeof(payload));
+
+				if (mqtt_readall_publish_payload(c, (uint8_t *)payload, n) != 0) {
+					break;
+				}
+				len -= n;
+			}
+		}
+		restore_pending = false;
+		unsubscribe_due = true;
+		break;
+	}
 	default:
 		break;
 	}
@@ -176,7 +230,13 @@ static int broker_connect(void)
 	}
 
 	LOG_INF("Connected to %s, publishing to %s", CONFIG_APP_MQTT_BROKER, TOPIC_STATE);
-	return publish(TOPIC_STATUS, "online", 6);
+	ret = publish(TOPIC_STATUS, "online", 6);
+	online_sent_at = k_uptime_seconds();
+	if (ret == 0) {
+		history_sub.message_id = sys_rand16_get();
+		restore_pending = mqtt_subscribe(&client, &history_sub) == 0;
+	}
+	return ret;
 }
 
 static int publish_state(void)
@@ -186,7 +246,8 @@ static int publish_state(void)
 	struct readings r;
 	struct hub_json hub;
 	struct env_json env;
-	char hub_buf[160], env_buf[128];
+	char hub_buf[192], env_buf[128];
+	uint32_t ts;
 	size_t len;
 	int ret;
 
@@ -200,6 +261,7 @@ static int publish_state(void)
 		.cpu_load_pct = r.cpu_load_pct,
 		.uptime_s = k_uptime_seconds(),
 		.rssi = wst.rssi,
+		.reset = ota_reset_cause(),
 	};
 	env = (struct env_json){
 		.ok = r.env_state == 0,
@@ -216,9 +278,18 @@ static int publish_state(void)
 		return ret;
 	}
 
-	/* {"hub":{...},"env":{...},"nodes":{"now":..,"nodes":[...]}} */
-	len = snprintf(payload, sizeof(payload), "{\"hub\":%s,\"env\":%s,\"nodes\":", hub_buf,
-		       env_buf);
+	/* {"ts":..,"hub":{...},"env":{...},"nodes":{"now":..,"nodes":[...]}}
+	 * "ts": when the readings were taken, left out until the clock is synced
+	 */
+	ts = wallclock_unix(r.at);
+	len = 0;
+	if (ts != 0) {
+		len = snprintf(payload, sizeof(payload), "{\"ts\":%u,", (unsigned int)ts);
+	} else {
+		payload[len++] = '{';
+	}
+	len += snprintf(payload + len, sizeof(payload) - len, "\"hub\":%s,\"env\":%s,\"nodes\":",
+			hub_buf, env_buf);
 	ret = nodes_encode(payload + len, sizeof(payload) - len - 1);
 	if (ret) {
 		return ret;
@@ -252,8 +323,27 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 			ret = k_sem_take(&publish_sem, K_MSEC(MAX(left, 0)));
 			if (ret == 0) {
 				ret = publish_state();
+				if (ret == 0) {
+					atomic_set(&last_ok_s, k_uptime_seconds());
+				}
+				if (ret == 0 && k_uptime_seconds() - online_sent_at >= ONLINE_EVERY_S) {
+					ret = publish(TOPIC_STATUS, "online", 6);
+					online_sent_at = k_uptime_seconds();
+				}
 				if (ret) {
 					LOG_WRN("Publish failed (%d)", ret);
+				} else if (history_due()) {
+					/* A 5-minute bucket is complete */
+					ret = history_encode(hist_buf, sizeof(hist_buf));
+					ret = ret > 0 ? publish(TOPIC_HISTORY, hist_buf, ret) : ret;
+					if (ret) {
+						LOG_WRN("History publish failed (%d)", ret);
+					}
+				}
+				if (unsubscribe_due) {
+					unsubscribe_due = false;
+					history_sub.message_id = sys_rand16_get();
+					(void)mqtt_unsubscribe(&client, &history_sub);
 				}
 			}
 		}

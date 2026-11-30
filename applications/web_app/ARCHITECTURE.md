@@ -26,11 +26,11 @@ flowchart TB
     subgraph APP["Application (src/)"]
         direction LR
         MAIN["main.c<br/>sampler tick, LED"] ~~~ SENS["sensors.c<br/>bme688.c"] ~~~ SCAN["lan_scan.c"] ~~~ NODES["nodes.c"]
-        WEBA["web_api.c"] ~~~ MQ["mqtt_pub.c"] ~~~ WIFI["wifi.c"] ~~~ OTA["ota.c<br/>bl_update.c"]
+        WEBA["web_api.c"] ~~~ MQ["mqtt_pub.c<br/>wallclock.c, history.c"] ~~~ WIFI["wifi.c"] ~~~ OTA["ota.c<br/>bl_update.c"]
     end
     subgraph SUB["Zephyr subsystems"]
         direction LR
-        NET["IPv4 / UDP / TCP / ARP<br/>DHCP, DNS, conn_mgr"] ~~~ HTTP["HTTP server<br/>JSON"] ~~~ MQL["MQTT lib"] ~~~ MCU["mcumgr<br/>img + os groups"]
+        NET["IPv4 / UDP / TCP / ARP<br/>DHCP, DNS, conn_mgr"] ~~~ HTTP["HTTP server<br/>JSON"] ~~~ MQL["MQTT lib<br/>SNTP"] ~~~ MCU["mcumgr<br/>img + os groups"]
         SNS["sensor API"] ~~~ FM["flash map<br/>img manager"] ~~~ TLS["mbedTLS<br/>SHA-256, ECDSA"] ~~~ LOGS["logging"]
     end
     subgraph DRV["Drivers / HAL"]
@@ -136,7 +136,7 @@ priority in our code; the rest are Zephyr defaults (effective values in
 | Context | Prio | Stack | Priority set in | Wakes on | Work |
 |---|---|---|---|---|---|
 | ISRs | – | 2 KB (ISR stack) | – | Wi-Fi, timer, GDMA, UART | hand off to threads |
-| system work queue | −1 coop | 4 KB | `CONFIG_SYSTEM_WORKQUEUE_PRIORITY` | `k_work` submits | Wi-Fi reconnect + stuck/offline reboot (`wifi.c`), image confirm + bootloader update (`ota.c`) |
+| system work queue | −1 coop | 4 KB | `CONFIG_SYSTEM_WORKQUEUE_PRIORITY` | `k_work` submits | Wi-Fi reconnect + stuck/offline reboot (`wifi.c`), image confirm + bootloader update (`ota.c`), SNTP clock sync (`wallclock.c`, ≤ DNS + 3 s) |
 | net RX | −1 coop | 2 KB | `zephyr/subsys/net/ip/net_tc.c:167` | received packets | IP/UDP/TCP/ARP input |
 | net mgmt events | −1 coop | 2 KB | `zephyr/subsys/net/ip/net_mgmt.c:416` | stack events | L4 up/down → `wifi.c` callback |
 | conn_mgr monitor | −1 coop | 512 B | `zephyr/subsys/net/conn_mgr/conn_mgr_monitor.c:20` | interface events | online/offline (L4) |
@@ -164,6 +164,7 @@ unlocks (microseconds, the locks guard only copies).
 |---|---|---|---|
 | sensors | [sensors.c:17](src/sensors.c#L17) | `sensors_sample()` (`main`) | `sensors_get()` (HTTP, MQTT) |
 | nodes | [nodes.c:79](src/nodes.c#L79) | `nodes_report()` (HTTP POST) | `nodes_encode()` (HTTP, MQTT) |
+| history | `lock` in src/history.c | `history_add()` (`main`), `history_restore()` (MQTT) | `history_encode()` (MQTT) |
 | lan_scan | [lan_scan.c:52](src/lan_scan.c#L52) | scan thread (ARP callback, names, start/end) | `lan_scan_request()` (`main`), `lan_scan_snapshot()` (HTTP) |
 
 Triggers between threads are binary `k_sem`s (maximum count 1), so a
@@ -181,9 +182,13 @@ sequenceDiagram
     participant Q as mqtt_tid
     participant L as lan_scan_tid
     T->>M: tick
+    opt online and a clock sync is due (first tick online, then every 6 h)
+        M->>M: wallclock_tick(): k_work_submit(SNTP sync)
+    end
     M->>S: sensors_sample(): die temp + BME688 (I2C)
+    M->>M: history_add(): 5-minute averages
     M->>Q: k_sem_give(publish_sem)
-    Q->>Q: build JSON, MQTT PUBLISH (retain)
+    Q->>Q: build JSON ("ts" = sample time once synced), MQTT PUBLISH (retain)
     alt every 60th tick (10 min)
         M->>L: k_sem_give(scan_sem)
         L->>L: 16 hosts / 2.1 s batch, then PTR
@@ -202,6 +207,10 @@ client node reports and HTTP requests are event-driven.
 | Still offline | 5 min without a connection | `sys_reboot()` |
 | Bad new firmware | not confirmed before the next reset | MCUboot swaps back (BOOTLOADER.md §2) |
 | Hub off / unplugged | MQTT keepalive missed | broker publishes last will `offline` |
+| Crash (fatal error) | `k_sys_fatal_error_handler` | logs, reboots; `reset` reads `software` |
+| Hang (sampler stops) | hardware watchdog not fed for 60 s | chip reset; `reset` reads `watchdog` |
+| MQTT stuck while Wi-Fi is up | no state published for 15 min | reboot |
+| Replugged within 90 s | old connection's will `offline` arrives after the new `online` | `online` repeated every minute |
 | Client node silent | no report for 30 s | shown offline |
 | Corrupt or foreign bootloader image | SHA-256 / ECDSA check | rejected, 0x0 untouched |
 

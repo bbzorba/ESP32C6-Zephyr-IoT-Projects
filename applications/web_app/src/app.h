@@ -81,6 +81,8 @@ void ota_online(void);
 void ota_log_boot(void);
 const char *ota_version(void);
 bool ota_confirmed(void);
+/* Why the chip last reset: "power-on", "brownout", "software", "panic", ... */
+const char *ota_reset_cause(void);
 
 /* --- bl_update.c: bootloader self-update from slot 1 --- */
 /* Installs a signed bootloader staged in slot 1, if there is one. */
@@ -91,6 +93,24 @@ const char *bl_update_result(void);
 /* --- mqtt_pub.c: readings to the MQTT broker for the live web page --- */
 /* Called on each sampler tick; the publish happens in the MQTT thread. */
 void mqtt_pub_trigger(void);
+/* Uptime (s) of the last successful state publish, 0 = none yet. */
+uint32_t mqtt_pub_last_ok(void);
+
+/* --- wallclock.c: Unix time from SNTP, for the MQTT "ts" field --- */
+/* Called on each sampler tick; starts an SNTP sync when one is due. */
+void wallclock_tick(void);
+/* Unix seconds at the given uptime (seconds); 0 until the first sync. */
+uint32_t wallclock_unix(uint32_t uptime_s);
+
+/* --- history.c: 24 h of 5-minute averages for <prefix>/history --- */
+/* Adds one sample (needs the synced clock). Called on each sampler tick. */
+void history_add(const struct readings *r);
+/* True when a bucket was completed or restored since the last encode. */
+bool history_due(void);
+/* Encodes the history message into buf. Length, or a negative error. */
+int history_encode(char *buf, size_t len);
+/* Merges a retained history message (json[len] must be writable). */
+void history_restore(char *json, size_t len);
 
 /* --- bme688.c: BME688 on I2C0 --- */
 /* Fills the environment fields of r. 0 on success, -ENODEV if no sensor. */

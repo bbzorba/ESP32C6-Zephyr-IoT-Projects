@@ -17,6 +17,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/dfu/mcuboot.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <app_version.h>
 
 #include "app.h"
@@ -50,10 +51,49 @@ void ota_online(void)
 	k_work_submit(&confirm_work);
 }
 
+static const char *reset_cause = "unknown";
+
+/* Why the chip last reset: tells a power cut from a Wi-Fi watchdog reboot
+ * ("software", wifi.c and OTA) or a crash ("panic").
+ */
+static void read_reset_cause(void)
+{
+	static const struct {
+		uint32_t bit;
+		const char *name;
+	} causes[] = {
+		{ RESET_BROWNOUT, "brownout" },
+		{ RESET_CPU_LOCKUP, "panic" },
+		{ RESET_WATCHDOG, "watchdog" },
+		{ RESET_POR, "power-on" },
+		{ RESET_PIN, "reset pin" },
+		{ RESET_SOFTWARE, "software" },
+		{ RESET_LOW_POWER_WAKE, "deep sleep" },
+	};
+	uint32_t cause;
+
+	if (hwinfo_get_reset_cause(&cause) != 0) {
+		return;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(causes); i++) {
+		if (cause & causes[i].bit) {
+			reset_cause = causes[i].name;
+			return;
+		}
+	}
+}
+
 void ota_log_boot(void)
 {
-	LOG_INF("Firmware %s (%s)", APP_VERSION_STRING,
-		boot_is_img_confirmed() ? "confirmed" : "trial boot, confirms when online");
+	read_reset_cause();
+	LOG_INF("Firmware %s (%s), reset: %s", APP_VERSION_STRING,
+		boot_is_img_confirmed() ? "confirmed" : "trial boot, confirms when online",
+		reset_cause);
+}
+
+const char *ota_reset_cause(void)
+{
+	return reset_cause;
 }
 
 const char *ota_version(void)

@@ -7,6 +7,8 @@
  * registers (0x2A/0x2B) and formula, while the BME688 needs 0x20, 0x2C/0x2D
  * and a different formula. So gas is not read here.
  *
+ * Also works for a BME680 (e.g. a CJMCU-680 board): same driver.
+ *
  * The overlay declares the sensor at both possible addresses (0x76 and
  * 0x77); whichever one answers is used. A missing sensor is looked for again
  * every 30 s, so it can be connected while the hub runs.
@@ -17,6 +19,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/i2c.h>
+#include <math.h>
 #include <zephyr/logging/log.h>
 
 #include "app.h"
@@ -24,9 +28,20 @@
 LOG_MODULE_REGISTER(bme688, LOG_LEVEL_INF);
 
 #define BME_DEV(node) DEVICE_DT_GET(node),
+#define BME_I2C(node) I2C_DT_SPEC_GET(node),
 static const struct device *const candidates[] = {
 	DT_FOREACH_STATUS_OKAY(bosch_bme680, BME_DEV)
 };
+static const struct i2c_dt_spec buses[] = {
+	DT_FOREACH_STATUS_OKAY(bosch_bme680, BME_I2C)
+};
+
+/* Gas control register. The driver sets run_gas (0x10) at init, so every
+ * reading also heats the gas plate to 320 C for ~200 ms: that warms the
+ * chip (temperature reads high, humidity low) and slows each read. The gas
+ * value isn't used, so the heater is switched off after every (re)init.
+ */
+#define REG_CTRL_GAS_1 0x71
 
 static const struct device *sensor;     /* the one that answers, NULL = none */
 static bool lost;                       /* answered before, then failed */
@@ -44,7 +59,10 @@ static const struct device *find_sensor(void)
 		if (sensor_probe(candidates[i], lost)) {
 			sensor = candidates[i];
 			lost = false;
-			LOG_INF("BME688 found: %s", sensor->name);
+			if (i2c_reg_write_byte_dt(&buses[i], REG_CTRL_GAS_1, 0x00) != 0) {
+				LOG_WRN("Could not switch the gas heater off");
+			}
+			LOG_INF("BME688/BME680 found: %s (gas heater off)", sensor->name);
 			return sensor;
 		}
 	}
@@ -53,6 +71,28 @@ static const struct device *find_sensor(void)
 			SENSOR_PROBE_TICKS * SAMPLE_PERIOD_S);
 	}
 	return NULL;
+}
+
+/* Saturation vapour pressure (Magnus, hPa) */
+static double svp(double t)
+{
+	return 6.112 * exp(17.62 * t / (243.12 + t));
+}
+
+/* Board heat makes the sensor warmer than the room. Shift the temperature
+ * by CONFIG_APP_BME_TEMP_OFFSET_CENTI and recompute the relative humidity
+ * for that temperature (same water content, different saturation).
+ */
+static void apply_temp_offset(struct readings *r)
+{
+	double t_air;
+
+	if (CONFIG_APP_BME_TEMP_OFFSET_CENTI == 0) {
+		return;
+	}
+	t_air = r->temp_c + CONFIG_APP_BME_TEMP_OFFSET_CENTI / 100.0;
+	r->humidity = CLAMP(r->humidity * svp(r->temp_c) / svp(t_air), 0.0, 100.0);
+	r->temp_c = t_air;
 }
 
 int bme688_read(struct readings *r)
@@ -82,6 +122,7 @@ int bme688_read(struct readings *r)
 	r->temp_c = sensor_value_to_double(&temp);
 	r->humidity = sensor_value_to_double(&hum);
 	r->pressure_hpa = sensor_value_to_double(&press) * 10.0; /* driver reports kPa */
+	apply_temp_offset(r);
 
 	/* A disturbed bus (bad joint, unpowered module on SDA/SCL) reads as
 	 * zeros or nonsense without an I2C error. Don't publish it: treat it as

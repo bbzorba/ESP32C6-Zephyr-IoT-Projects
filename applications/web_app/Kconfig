@@ -40,6 +40,15 @@ config APP_SCD40_PRESSURE_HPA
 	  pressure is used; without one, this value (station pressure at the
 	  hub's altitude; about 963 hPa in Munich).
 
+config APP_BME_TEMP_OFFSET_CENTI
+	int "BME688/BME680 temperature offset (hundredths of a degree C)"
+	default 0
+	range -1000 1000
+	help
+	  Added to the sensor temperature to correct for board heat, e.g. -150
+	  if it reads 1.5 C above a reference thermometer. Relative humidity is
+	  recomputed for the corrected temperature.
+
 config APP_SNTP_SERVER
 	string "SNTP server for the clock"
 	default "pool.ntp.org"

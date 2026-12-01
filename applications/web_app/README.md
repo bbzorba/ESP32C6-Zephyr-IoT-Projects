@@ -117,6 +117,11 @@ BME688 board has them; with the SCD40 alone, its board must have them too.
 
 3.3 V only. A missing sensor is looked for again every 30 s, so sensors can
 be connected (or re-seated) while the hub runs; no reset needed.
+The BME688/BME680 gas heater is switched off after each sensor init (the
+driver would heat the plate to 320 °C on every reading, which makes
+temperature read high and humidity low). A BME680 (e.g. CJMCU-680) works
+with the same code. `CONFIG_APP_BME_TEMP_OFFSET_CENTI` corrects remaining
+board heat (e.g. `-150` for 1.5 °C); humidity is recomputed for it.
 Gas resistance isn't shown: Zephyr's `bosch,bme680` driver uses the
 BME680's gas registers and formula, which are wrong for the BME688.
 

@@ -115,7 +115,8 @@ first CO₂ value comes about 5 s after power-up. Accuracy ±(50 ppm + 5 %).
   in `/api/status` as `env.co2_cal`. The bus needs pull-ups: the
 BME688 board has them; with the SCD40 alone, its board must have them too.
 
-3.3 V only. The sensors are detected at boot: after wiring one, press RESET.
+3.3 V only. A missing sensor is looked for again every 30 s, so sensors can
+be connected (or re-seated) while the hub runs; no reset needed.
 Gas resistance isn't shown: Zephyr's `bosch,bme680` driver uses the
 BME680's gas registers and formula, which are wrong for the BME688.
 

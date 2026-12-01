@@ -126,7 +126,7 @@ async function loadStatus() {
 // BME688 and SCD40 are shown independently: either can be missing
 function renderEnv(e) {
   const bme = e.present && e.ok, co2 = e.co2_present && e.co2_ok;
-  const wiring = ' Check the wiring (SDA → GPIO6, SCL → GPIO7, 3V3, GND), then press RESET.';
+  const wiring = ' Check the wiring (SDA → GPIO6, SCL → GPIO7, 3V3, GND); the hub looks for it every 30 s.';
   const msg = [];
   document.querySelectorAll('.bme').forEach(x => { x.style.display = bme ? '' : 'none'; });
   $('co2tile').style.display = co2 ? '' : 'none';

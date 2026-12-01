@@ -13,6 +13,23 @@
 
 static const struct device *const die_temp = DEVICE_DT_GET(DT_ALIAS(die_temp0));
 
+/*
+ * Zephyr initialises each sensor driver once at boot and remembers a failure
+ * for good (device_init() then returns -EALREADY). To pick up a sensor that
+ * is plugged in later, or that dropped off the bus and came back, clear the
+ * device's init state and run its init again.
+ */
+bool sensor_probe(const struct device *dev, bool force)
+{
+	if (device_is_ready(dev) && !force) {
+		return true;
+	}
+	dev->state->initialized = false;
+	dev->state->init_res = 0;
+	(void)device_init(dev);
+	return device_is_ready(dev);
+}
+
 static struct readings latest = { .env_state = -EAGAIN, .co2_state = -EAGAIN };
 static K_MUTEX_DEFINE(lock);
 

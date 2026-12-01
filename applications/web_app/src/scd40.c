@@ -17,7 +17,8 @@
  *   for 3+ minutes; it runs here, on the sampler thread, so it never
  *   overlaps a read.
  *
- * Like the BME688, the sensor is detected at boot: after wiring it, reset.
+ * Like the BME688, a missing sensor is looked for again every 30 s, so it can
+ * be connected while the hub runs.
  */
 
 #include <errno.h>
@@ -37,29 +38,37 @@ static const struct device *const candidates[] = {
 	DT_FOREACH_STATUS_OKAY(sensirion_scd40, SCD_DEV)
 };
 
-static const struct device *sensor;     /* set on the first read (sampler thread) */
-static bool searched;
-static atomic_t cal_target;             /* ppm to recalibrate to, 0 = none */
+static const struct device *sensor;     /* NULL = not found (sampler thread) */
+static bool lost;                       /* answered before, then failed */
 static int pressure_set;                /* hPa last sent to the sensor */
+static uint32_t calls;
+static atomic_t cal_target;             /* ppm to recalibrate to, 0 = none */
 static char cal_result[48] = "none";
 static K_MUTEX_DEFINE(lock);            /* guards cal_result */
 
+/* Looks for the sensor on every SENSOR_PROBE_TICKS-th call while it is
+ * missing. A fresh driver init restarts periodic measurement, which a sensor
+ * that lost power would not resume by itself.
+ */
 static const struct device *find_sensor(void)
 {
-	if (!searched) {
-		searched = true;
-		for (size_t i = 0; i < ARRAY_SIZE(candidates); i++) {
-			if (device_is_ready(candidates[i])) {
-				sensor = candidates[i];
-				LOG_INF("SCD40 found: %s", sensor->name);
-				break;
-			}
-		}
-		if (sensor == NULL) {
-			LOG_WRN("No SCD40 on I2C0 (0x62). Check wiring, then reset");
+	if (sensor != NULL || calls++ % SENSOR_PROBE_TICKS != 0) {
+		return sensor;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(candidates); i++) {
+		if (sensor_probe(candidates[i], lost)) {
+			sensor = candidates[i];
+			lost = false;
+			pressure_set = 0;       /* its settings are lost with power */
+			LOG_INF("SCD40 found: %s", sensor->name);
+			return sensor;
 		}
 	}
-	return sensor;
+	if (calls == 1) {
+		LOG_WRN("No SCD40 on I2C0 (0x62), retrying every %d s",
+			SENSOR_PROBE_TICKS * SAMPLE_PERIOD_S);
+	}
+	return NULL;
 }
 
 static void set_result(const char *fmt, int a, int b)
@@ -126,7 +135,11 @@ int scd40_read(struct readings *r)
 
 	ret = sensor_sample_fetch(dev);
 	if (ret) {
-		LOG_WRN("SCD40 read failed (%d)", ret);
+		/* Off the bus: look for it again (with a fresh driver init) */
+		LOG_WRN("SCD40 read failed (%d), looking for it again", ret);
+		sensor = NULL;
+		lost = true;
+		calls = 0;
 		return ret;
 	}
 	sensor_channel_get(dev, SENSOR_CHAN_CO2, &co2);
@@ -142,7 +155,7 @@ int scd40_calibrate(int target_ppm)
 	if (target_ppm < 400 || target_ppm > 2000) {
 		return -EINVAL;
 	}
-	if (!searched || sensor == NULL) {
+	if (sensor == NULL) {
 		return -ENODEV;
 	}
 	atomic_set(&cal_target, target_ppm);

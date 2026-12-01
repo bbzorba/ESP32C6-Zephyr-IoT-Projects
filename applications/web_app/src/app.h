@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <zephyr/net/net_ip.h>
 #include <zephyr/net/net_if.h>
+#include <zephyr/device.h>
 
 /* --- main.c: one 10 s sampler tick drives sensors and LAN scans --- */
 #define SAMPLE_PERIOD_S  10
@@ -69,6 +70,12 @@ struct readings {
 };
 
 void sensors_sample(void);
+/* (Re)initialises a sensor driver; force also re-inits a ready one. True if
+ * the sensor answers. Sampler thread only.
+ */
+bool sensor_probe(const struct device *dev, bool force);
+/* Sampler ticks between probes for a missing sensor (30 s) */
+#define SENSOR_PROBE_TICKS 3
 void sensors_get(struct readings *out);
 
 /* --- nodes.c: reports POSTed by client nodes --- */

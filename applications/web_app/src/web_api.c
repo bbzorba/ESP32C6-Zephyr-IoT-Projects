@@ -8,9 +8,11 @@
  *   POST /api/scan     start a LAN scan now
  *   POST /api/node     sensor report from a client node (nodes.c)
  *   GET  /api/nodes    latest report of every node
+ *   POST /api/co2/calibrate  SCD40 forced recalibration, body: reference ppm
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -49,6 +51,12 @@ struct env_json {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
+	bool co2_present;
+	bool co2_ok;
+	uint32_t co2_at;
+	uint32_t co2_ppm;
+	int32_t co2_pressure_hpa;
+	char co2_cal[48];
 };
 
 struct wifi_json {
@@ -91,6 +99,12 @@ static const struct json_obj_descr env_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct env_json, temp_c, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct env_json, humidity, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct env_json, pressure_hpa, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_present, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ok, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_at, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ppm, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_pressure_hpa, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_cal, JSON_TOK_STRING_BUF),
 };
 
 static const struct json_obj_descr wifi_descr[] = {
@@ -155,7 +169,7 @@ static const struct json_obj_descr devices_descr[] = {
  */
 static struct status_json status;
 static struct devices_json devices;
-static char status_buf[768];
+static char status_buf[1024];
 static char devices_buf[CONFIG_APP_MAX_DEVICES * 160 + 64];
 
 static void fill_status(void)
@@ -183,7 +197,17 @@ static void fill_status(void)
 		.temp_c = r.temp_c,
 		.humidity = r.humidity,
 		.pressure_hpa = r.pressure_hpa,
+		.co2_present = r.co2_state != -ENODEV,
+		.co2_ok = r.co2_state == 0,
+		.co2_at = r.at,
+		.co2_ppm = r.co2_state == 0 ? r.co2_ppm : 0,
 	};
+	{
+		int hpa;
+
+		scd40_status(status.env.co2_cal, sizeof(status.env.co2_cal), &hpa);
+		status.env.co2_pressure_hpa = hpa;
+	}
 
 	status.wifi.online = wifi_is_online();
 	if (iface != NULL) {
@@ -313,6 +337,40 @@ static int node_post_handler(struct http_client_ctx *client, enum http_data_stat
 	return 0;
 }
 
+/* POST /api/co2/calibrate, body: reference ppm (default 420 = outdoor air) */
+static int co2_cal_handler(struct http_client_ctx *client, enum http_data_status status_,
+			   const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			   void *user_data)
+{
+	static char body[16];
+	static size_t len;
+
+	if (status_ == HTTP_SERVER_DATA_ABORTED) {
+		len = 0;
+		return 0;
+	}
+	if (req->data_len > 0 && len + req->data_len < sizeof(body)) {
+		memcpy(body + len, req->data, req->data_len);
+		len += req->data_len;
+	}
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		int ppm, ret;
+
+		body[len] = '\0';
+		ppm = len > 0 ? atoi(body) : 420;
+		len = 0;
+		ret = scd40_calibrate(ppm);
+		LOG_INF("CO2 recalibration to %d ppm requested (%d)", ppm, ret);
+		if (ret) {
+			rsp->status = ret == -ENODEV ? HTTP_503_SERVICE_UNAVAILABLE : HTTP_400_BAD_REQUEST;
+			rsp->final_chunk = true;
+		} else {
+			json_response(rsp, "{\"queued\":true}", 0);
+		}
+	}
+	return 0;
+}
+
 static int nodes_get_handler(struct http_client_ctx *client, enum http_data_status status_,
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
@@ -357,6 +415,14 @@ static struct http_resource_detail_dynamic devices_detail = {
 	.cb = devices_handler,
 };
 
+static struct http_resource_detail_dynamic co2_cal_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = co2_cal_handler,
+};
+
 static struct http_resource_detail_dynamic scan_detail = {
 	.common = {
 		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
@@ -376,3 +442,4 @@ HTTP_RESOURCE_DEFINE(devices_res, hub_http_service, "/api/devices", &devices_det
 HTTP_RESOURCE_DEFINE(scan_res, hub_http_service, "/api/scan", &scan_detail);
 HTTP_RESOURCE_DEFINE(node_res, hub_http_service, "/api/node", &node_post_detail);
 HTTP_RESOURCE_DEFINE(nodes_res, hub_http_service, "/api/nodes", &nodes_get_detail);
+HTTP_RESOURCE_DEFINE(co2_cal_res, hub_http_service, "/api/co2/calibrate", &co2_cal_detail);

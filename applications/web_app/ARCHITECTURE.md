@@ -8,7 +8,7 @@ test and interfaces: [README.md](README.md).
 
 ```mermaid
 flowchart LR
-    BME["BME688<br/>I2C0"] --> HUB["ESP32-C6 Home Hub"]
+    BME["BME688 + SCD40<br/>I2C0"] --> HUB["ESP32-C6 Home Hub"]
     NODE["Client nodes<br/>(i.MX 8M Plus, …)"] -- "HTTP POST /api/node" --> HUB
     LAN["LAN browser"] -- "HTTP :80" --> HUB
     PC["Developer PC"] -- "mcumgr UDP 1337 / USB" --> HUB
@@ -25,7 +25,7 @@ over the LAN, and it republishes everything in one MQTT message.
 flowchart TB
     subgraph APP["Application (src/)"]
         direction LR
-        MAIN["main.c<br/>sampler tick, LED"] ~~~ SENS["sensors.c<br/>bme688.c"] ~~~ SCAN["lan_scan.c"] ~~~ NODES["nodes.c"]
+        MAIN["main.c<br/>sampler tick, LED"] ~~~ SENS["sensors.c<br/>bme688.c, scd40.c"] ~~~ SCAN["lan_scan.c"] ~~~ NODES["nodes.c"]
         WEBA["web_api.c"] ~~~ MQ["mqtt_pub.c<br/>wallclock.c, history.c"] ~~~ WIFI["wifi.c"] ~~~ OTA["ota.c<br/>bl_update.c"]
     end
     subgraph SUB["Zephyr subsystems"]
@@ -185,7 +185,7 @@ sequenceDiagram
     opt online and a clock sync is due (first tick online, then every 6 h)
         M->>M: wallclock_tick(): k_work_submit(SNTP sync)
     end
-    M->>S: sensors_sample(): die temp + BME688 (I2C)
+    M->>S: sensors_sample(): die temp + BME688 + SCD40 (I2C)
     M->>M: history_add(): 5-minute averages
     M->>Q: k_sem_give(publish_sem)
     Q->>Q: build JSON ("ts" = sample time once synced), MQTT PUBLISH (retain)

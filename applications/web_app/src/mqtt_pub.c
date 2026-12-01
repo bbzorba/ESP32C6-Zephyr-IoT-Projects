@@ -59,6 +59,8 @@ struct env_json {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
+	bool co2_ok;
+	int32_t co2_ppm;
 };
 
 static const struct json_obj_descr hub_descr[] = {
@@ -74,6 +76,8 @@ static const struct json_obj_descr env_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct env_json, temp_c, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct env_json, humidity, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct env_json, pressure_hpa, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ok, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ppm, JSON_TOK_NUMBER),
 };
 
 static struct mqtt_client client;
@@ -246,7 +250,7 @@ static int publish_state(void)
 	struct readings r;
 	struct hub_json hub;
 	struct env_json env;
-	char hub_buf[192], env_buf[128];
+	char hub_buf[192], env_buf[224];
 	uint32_t ts;
 	size_t len;
 	int ret;
@@ -268,6 +272,8 @@ static int publish_state(void)
 		.temp_c = r.temp_c,
 		.humidity = r.humidity,
 		.pressure_hpa = r.pressure_hpa,
+		.co2_ok = r.co2_state == 0,
+		.co2_ppm = r.co2_state == 0 ? (int32_t)r.co2_ppm : 0,
 	};
 
 	ret = json_obj_encode_buf(hub_descr, ARRAY_SIZE(hub_descr), &hub, hub_buf,

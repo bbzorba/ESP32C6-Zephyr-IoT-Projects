@@ -74,6 +74,7 @@ i2s_led: &i2s {
  * BME688 on I2C0: SDA GPIO6, SCL GPIO7 (board default pins, 400 kHz).
  * Breakouts use 0x76 (SDO to GND) or 0x77 (SDO to VCC); both are declared
  * and the app uses whichever one answers.
+ * SCD40 CO2 sensor on the same bus at 0x62 (periodic mode, every 5 s).
  */
 &i2c0 {
 	status = "okay";
@@ -86,6 +87,11 @@ i2s_led: &i2s {
 	bme688_77: bme688@77 {
 		compatible = "bosch,bme680";
 		reg = <0x77>;
+	};
+
+	scd40: scd40@62 {
+		compatible = "sensirion,scd40";
+		reg = <0x62>;
 	};
 };
 

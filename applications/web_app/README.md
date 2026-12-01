@@ -1,7 +1,7 @@
 # Home Hub (web_app) – developer manual
 
 ESP32-C6 + Zephyr. Joins the home Wi-Fi, serves a dashboard on port 80,
-reads a BME688, keeps a named list of every device on the LAN, collects
+reads a BME688 and an SCD40 CO₂ sensor, keeps a named list of every device on the LAN, collects
 reports from client nodes and publishes everything over MQTT.
 
 | Document | Content |
@@ -83,7 +83,7 @@ driver hangs after the power-on (the hub detects that and reboots itself);
 Serial log: `make monitor PORT=/dev/ttyUSB0` (Ctrl+] quits). Opening the port
 resets the board.
 
-## 5. BME688 wiring (I2C0)
+## 5. Sensor wiring (I2C0)
 
 | BME688 breakout | ESP32-C6-DevKitC |
 |---|---|
@@ -94,7 +94,28 @@ resets the board.
 | SDO | GND → 0x76, 3V3 → 0x77 (both are in the overlay) |
 | CS | 3V3 (selects I2C) |
 
-3.3 V only. The sensor is detected at boot: after wiring it, press RESET.
+| SCD40 breakout | ESP32-C6-DevKitC |
+|---|---|
+| VDD | 3V3 |
+| GND | GND |
+| SDA | GPIO6 |
+| SCL | GPIO7 |
+
+The SCD40 shares the bus at 0x62 and measures every 5 s (periodic mode); the
+first CO₂ value comes about 5 s after power-up. Accuracy ±(50 ppm + 5 %).
+
+- **Pressure compensation:** each reading uses the BME688's pressure, or
+  `CONFIG_APP_SCD40_PRESSURE_HPA` (963 hPa, Munich) without a BME688.
+  `/api/status` shows the value in use as `env.co2_pressure_hpa`.
+- **Calibration:** automatic self-calibration is on (factory default); it
+  needs fresh air (about 420 ppm) at least once a week. To check: put the
+  sensor at an open window or outside for 5 minutes; it should read about
+  400–480 ppm. If not, recalibrate there after 3+ minutes in that air:
+  `curl -X POST -d 420 http://<hub ip>/api/co2/calibrate`. The result shows
+  in `/api/status` as `env.co2_cal`. The bus needs pull-ups: the
+BME688 board has them; with the SCD40 alone, its board must have them too.
+
+3.3 V only. The sensors are detected at boot: after wiring one, press RESET.
 Gas resistance isn't shown: Zephyr's `bosch,bme680` driver uses the
 BME680's gas registers and formula, which are wrong for the BME688.
 
@@ -108,7 +129,8 @@ purple = LAN scan running.
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/` | dashboard |
-| GET | `/api/status` | firmware, BME688, chip temperature, CPU load, Wi-Fi, scan state |
+| POST | `/api/co2/calibrate` | SCD40 forced recalibration, body: reference ppm (default 420) |
+| GET | `/api/status` | firmware, BME688, SCD40 CO₂, chip temperature, CPU load, Wi-Fi, scan state |
 | GET | `/api/devices` | LAN devices: name, IP, MAC, online, first/last seen |
 | POST | `/api/scan` | starts a scan now (`{"started":false}` if one is running) |
 | POST | `/api/node` | report from a client node |
@@ -129,8 +151,8 @@ no change on the hub or the website. Example client:
 
 | Topic | Content |
 |---|---|
-| `bbzorba/home-hub/v1/state` | hub, BME688, all nodes (JSON), every 10 s |
-| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure), after each 5 min; read back after a restart |
+| `bbzorba/home-hub/v1/state` | hub, BME688, SCD40 CO₂ (`env.co2_ok`, `env.co2_ppm`), all nodes (JSON), every 10 s |
+| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure, CO₂), after each 5 min; read back after a restart |
 | `bbzorba/home-hub/v1/status` | `online` (again every minute); last will `offline` |
 
 `hub.reset` is why the chip last restarted (`power-on`, `brownout`,
@@ -154,7 +176,7 @@ same value is in `/api/status` as `reset`.
 |---|---|
 | `src/main.c` | start-up, 10 s sampler tick, status LED |
 | `src/wifi.c` | Wi-Fi station, reconnect, offline watchdog |
-| `src/sensors.c`, `src/bme688.c` | chip temperature, CPU load, BME688 |
+| `src/sensors.c`, `src/bme688.c`, `src/scd40.c` | chip temperature, CPU load, BME688, SCD40 CO₂ |
 | `src/lan_scan.c` | ARP sweep + reverse DNS |
 | `src/nodes.c` | client node reports |
 | `src/web_api.c` | HTTP server, JSON API |

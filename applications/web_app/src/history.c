@@ -1,9 +1,10 @@
 /*
- * The last 24 h of BME688 readings as 5-minute averages, for the retained
+ * The last 24 h of BME688 and SCD40 readings as 5-minute averages, for the retained
  * MQTT topic <prefix>/history that fills the live page's charts (the page
  * itself only keeps what a browser saw while it was open):
  *
- *   {"step":300,"end":<unix s>,"temp_c":[..],"humidity":[..],"pressure_hpa":[..]}
+ *   {"step":300,"end":<unix s>,"temp_c":[..],"humidity":[..],"pressure_hpa":[..],
+ *    "co2_ppm":[..]}
  *
  * oldest value first, the last one for the bucket starting at "end", null
  * where there is no reading. Buckets are aligned to Unix time, so nothing is
@@ -33,7 +34,7 @@ LOG_MODULE_REGISTER(history, LOG_LEVEL_INF);
 #define SLOTS   (24 * 3600 / STEP_S)    /* 288 */
 #define NONE    INT16_MIN
 
-enum { TEMP, HUM, PRES, NSERIES };
+enum { TEMP, HUM, PRES, CO2, NSERIES };
 
 static const struct {
 	const char *key;
@@ -43,13 +44,15 @@ static const struct {
 	[TEMP] = { "temp_c", 100, 2 },
 	[HUM]  = { "humidity", 10, 1 },
 	[PRES] = { "pressure_hpa", 10, 1 },
+	[CO2]  = { "co2_ppm", 1, 0 },
 };
 
 static int16_t slot[NSERIES][SLOTS];
 static uint32_t end_b;          /* bucket (Unix s / STEP_S) of the newest slot, 0 = none */
 static uint32_t cur_b;          /* bucket being averaged, 0 = none */
 static double sum[NSERIES];
-static uint32_t count;
+/* Samples per series: the BME688 and the SCD40 can be present independently */
+static uint32_t count[NSERIES];
 static bool dirty;
 static K_MUTEX_DEFINE(lock);
 
@@ -82,10 +85,12 @@ static void finish_bucket(void)
 {
 	advance_to(cur_b);
 	for (int s = 0; s < NSERIES; s++) {
-		*at(s, cur_b) = count ? (int16_t)lround(sum[s] / count * series[s].scale) : NONE;
+		double v = count[s] ? sum[s] / count[s] * series[s].scale : 0;
+
+		*at(s, cur_b) = count[s] ? (int16_t)CLAMP(lround(v), INT16_MIN + 1, INT16_MAX) : NONE;
 		sum[s] = 0;
+		count[s] = 0;
 	}
-	count = 0;
 	dirty = true;
 }
 
@@ -107,7 +112,13 @@ void history_add(const struct readings *r)
 		sum[TEMP] += r->temp_c;
 		sum[HUM] += r->humidity;
 		sum[PRES] += r->pressure_hpa;
-		count++;
+		count[TEMP]++;
+		count[HUM]++;
+		count[PRES]++;
+	}
+	if (r->co2_state == 0) {
+		sum[CO2] += r->co2_ppm;
+		count[CO2]++;
 	}
 	k_mutex_unlock(&lock);
 }
@@ -124,6 +135,9 @@ static int put_value(char *buf, size_t len, int16_t v, int decimals)
 
 	if (v == NONE) {
 		return snprintf(buf, len, "null");
+	}
+	if (decimals == 0) {
+		return snprintf(buf, len, "%d", v);
 	}
 	return snprintf(buf, len, "%s%d.%0*d", v < 0 ? "-" : "", a / div, decimals, a % div);
 }

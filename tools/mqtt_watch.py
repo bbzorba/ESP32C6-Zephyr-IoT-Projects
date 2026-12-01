@@ -99,7 +99,8 @@ def main():
                 first = h["end"] - (len(temps) - 1 - vals[0]) * h["step"]
                 span = f", values from {datetime.datetime.fromtimestamp(first):%H:%M} to {end:%H:%M}"
             print(f"history{retained}: {len(payload)} bytes, {len(temps)} buckets of {h.get('step')} s, "
-                  f"{len(vals)} with a temperature{span}")
+                  f"{len(vals)} with a temperature, "
+                  f"{sum(v is not None for v in h.get('co2_ppm', []))} with CO2{span}")
             continue
         seen += 1
         try:
@@ -115,7 +116,9 @@ def main():
         else:
             when = "ts MISSING (clock not synced yet, or old firmware)"
         print(f"state{retained}: {when} | uptime {hub.get('uptime_s')} s, last reset {hub.get('reset', '?')} | "
-              f"{env.get('temp_c')} °C, {env.get('humidity')} %, {env.get('pressure_hpa')} hPa")
+              f"{env.get('temp_c')} °C, {env.get('humidity')} %, {env.get('pressure_hpa')} hPa"
+              f"{'' if env.get('ok') else ' (no BME688)'} | CO2 "
+              f"{str(env.get('co2_ppm')) + ' ppm' if env.get('co2_ok') else 'n/a'}")
     sock.sendall(b"\xe0\x00")
 
 

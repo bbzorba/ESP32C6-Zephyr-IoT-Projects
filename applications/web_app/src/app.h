@@ -64,6 +64,8 @@ struct readings {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
+	int co2_state;          /* SCD40: 0 ok, -ENODEV no sensor, -EAGAIN none yet */
+	uint32_t co2_ppm;
 };
 
 void sensors_sample(void);
@@ -111,6 +113,18 @@ bool history_due(void);
 int history_encode(char *buf, size_t len);
 /* Merges a retained history message (json[len] must be writable). */
 void history_restore(char *json, size_t len);
+
+/* --- scd40.c: SCD40 CO2 sensor on I2C0 --- */
+/* Fills co2_ppm of r. 0 on success, -ENODEV if no sensor, -EAGAIN until the
+ * first measurement is ready.
+ */
+int scd40_read(struct readings *r);
+/* Queues a forced recalibration to target_ppm (400-2000), run on the next
+ * sampler tick. The sensor must have been in that air for 3+ minutes.
+ */
+int scd40_calibrate(int target_ppm);
+/* Last calibration result and the pressure (hPa) used for compensation. */
+void scd40_status(char *buf, size_t len, int *pressure_hpa);
 
 /* --- bme688.c: BME688 on I2C0 --- */
 /* Fills the environment fields of r. 0 on success, -ENODEV if no sensor. */

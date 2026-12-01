@@ -38,11 +38,12 @@ tr.off td{color:var(--mut)}
 <h1><span id="hubdot" class="dot"></span>Home Hub</h1>
 
 <section class="card">
-<div class="row"><h2>Environment (BME688)</h2><span class="mut" id="envage"></span></div>
+<div class="row"><h2>Environment (BME688, SCD40)</h2><span class="mut" id="envage"></span></div>
 <div class="grid" id="envgrid">
-<div><div class="k">Temperature</div><div class="v" id="etemp">–</div></div>
-<div><div class="k">Humidity</div><div class="v" id="ehum">–</div></div>
-<div><div class="k">Pressure</div><div class="v" id="epress">–</div></div></div>
+<div class="bme"><div class="k">Temperature</div><div class="v" id="etemp">–</div></div>
+<div class="bme"><div class="k">Humidity</div><div class="v" id="ehum">–</div></div>
+<div class="bme"><div class="k">Pressure</div><div class="v" id="epress">–</div></div>
+<div id="co2tile"><div class="k">CO₂</div><div class="v" id="eco2">–</div></div></div>
 <div class="mut" id="envmsg"></div>
 </section>
 
@@ -122,17 +123,27 @@ async function loadStatus() {
   return sc.running;
 }
 
+// BME688 and SCD40 are shown independently: either can be missing
 function renderEnv(e) {
-  const has = e.present && e.ok;
-  $('envgrid').style.display = has ? '' : 'none';
-  $('envage').textContent = has ? 'updated ' + ago(e.at) : '';
-  $('envmsg').textContent = !e.present
-    ? 'No BME688 detected. Check the wiring (SDA → GPIO6, SCL → GPIO7, 3V3, GND), then press RESET.'
-    : has ? '' : 'Waiting for a reading…';
-  if (!has) return;
-  $('etemp').textContent = e.temp_c.toFixed(1) + ' °C';
-  $('ehum').textContent = e.humidity.toFixed(1) + ' %';
-  $('epress').textContent = e.pressure_hpa.toFixed(1) + ' hPa';}
+  const bme = e.present && e.ok, co2 = e.co2_present && e.co2_ok;
+  const wiring = ' Check the wiring (SDA → GPIO6, SCL → GPIO7, 3V3, GND), then press RESET.';
+  const msg = [];
+  document.querySelectorAll('.bme').forEach(x => { x.style.display = bme ? '' : 'none'; });
+  $('co2tile').style.display = co2 ? '' : 'none';
+  $('envgrid').style.display = bme || co2 ? '' : 'none';
+  $('envage').textContent = bme || co2 ? 'updated ' + ago(e.at) : '';
+  if (!e.present) msg.push('No BME688 detected.' + wiring);
+  else if (!e.ok) msg.push('BME688: waiting for a reading…');
+  if (!e.co2_present) msg.push('No SCD40 detected.' + wiring);
+  else if (!e.co2_ok) msg.push('SCD40: waiting for the first CO₂ reading (about 5 s)…');
+  $('envmsg').textContent = msg.join(' ');
+  if (bme) {
+    $('etemp').textContent = e.temp_c.toFixed(1) + ' °C';
+    $('ehum').textContent = e.humidity.toFixed(1) + ' %';
+    $('epress').textContent = e.pressure_hpa.toFixed(1) + ' hPa';
+  }
+  if (co2) $('eco2').textContent = e.co2_ppm + ' ppm';
+}
 
 // One card per client node; values with no unit are shown as given
 function fmtVal(x) {

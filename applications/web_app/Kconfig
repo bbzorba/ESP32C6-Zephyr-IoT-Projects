@@ -31,6 +31,15 @@ config APP_MQTT_TOPIC_PREFIX
 	help
 	  Must match the topic in the website's live page.
 
+config APP_SCD40_PRESSURE_HPA
+	int "Air pressure for the SCD40 CO2 compensation without a BME688 (hPa)"
+	default 963
+	range 700 1200
+	help
+	  The SCD40 reading depends on air pressure. With a BME688 its
+	  pressure is used; without one, this value (station pressure at the
+	  hub's altitude; about 963 hPa in Munich).
+
 config APP_SNTP_SERVER
 	string "SNTP server for the clock"
 	default "pool.ntp.org"

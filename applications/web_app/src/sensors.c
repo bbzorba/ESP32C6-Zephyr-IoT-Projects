@@ -1,7 +1,7 @@
 /*
  * Sensor readings, taken together on each sampler tick and cached so HTTP
  * requests never wait on a sensor. Hub: ESP32-C6 die temperature.
- * Environment: BME688 (bme688.c).
+ * Environment: BME688 (bme688.c) and SCD40 CO2 (scd40.c).
  */
 
 #include <errno.h>
@@ -13,7 +13,7 @@
 
 static const struct device *const die_temp = DEVICE_DT_GET(DT_ALIAS(die_temp0));
 
-static struct readings latest = { .env_state = -EAGAIN };
+static struct readings latest = { .env_state = -EAGAIN, .co2_state = -EAGAIN };
 static K_MUTEX_DEFINE(lock);
 
 /* Busy share of the CPU since the last call, from the kernel's thread
@@ -52,6 +52,7 @@ void sensors_sample(void)
 	}
 
 	r.env_state = bme688_read(&r);
+	r.co2_state = scd40_read(&r);
 
 	k_mutex_lock(&lock, K_FOREVER);
 	latest = r;

@@ -71,6 +71,8 @@ struct readings {
 	uint32_t lr_heartbeat;
 	uint32_t lr_age_s;      /* seconds since its last notification */
 	double lux;             /* living room light (TSL2591) */
+	uint8_t lr_moist_n;     /* soil sensors reported by the node (0 = none) */
+	uint8_t lr_moist[8];    /* percent 0..100, 255 = no reading */
 };
 
 void sensors_sample(void);
@@ -108,6 +110,8 @@ const char *bl_update_result(void);
 void mqtt_pub_trigger(void);
 /* Uptime (s) of the last successful state publish, 0 = none yet. */
 uint32_t mqtt_pub_last_ok(void);
+/* Result of the last broker connect attempt (0 = ok, negative errno). */
+int mqtt_pub_last_err(void);
 
 /* --- wallclock.c: Unix time from SNTP, for the MQTT "ts" field --- */
 /* Called on each sampler tick; starts an SNTP sync when one is due. */

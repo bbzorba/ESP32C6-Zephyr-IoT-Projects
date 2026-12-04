@@ -26,15 +26,16 @@ LOG_MODULE_REGISTER(lr_ble, LOG_LEVEL_INF);
 static struct bt_uuid_128 svc_uuid = BT_UUID_INIT_128(LR_UUID_BASE(1));
 static struct bt_uuid_128 hb_uuid = BT_UUID_INIT_128(LR_UUID_BASE(2));
 static struct bt_uuid_128 lux_uuid = BT_UUID_INIT_128(LR_UUID_BASE(3));
+static struct bt_uuid_128 moist_uuid = BT_UUID_INIT_128(LR_UUID_BASE(4));
 
 static struct bt_conn *conn;
 static struct lr_status st;
 static struct k_spinlock lock;
 
 static struct bt_gatt_discover_params disc;
-static struct bt_gatt_subscribe_params sub_hb, sub_lux;
-static struct bt_gatt_discover_params ccc_disc_hb, ccc_disc_lux;
-static int subscribed;
+static struct bt_gatt_subscribe_params sub_hb, sub_lux, sub_moist;
+static struct bt_gatt_discover_params ccc_disc_hb, ccc_disc_lux, ccc_disc_moist;
+static int subscribed, subscribe_expected;
 
 static struct k_work scan_work;
 static struct k_work_delayable check_work;
@@ -121,6 +122,23 @@ static uint8_t on_notify(struct bt_conn *c, struct bt_gatt_subscribe_params *p,
 		p->value_handle = 0;
 		return BT_GATT_ITER_STOP;
 	}
+	if (p == &sub_moist) {
+		/* 1..LR_MOIST_MAX bytes, each 0..100 % or 255 (no reading). */
+		if (len < 1 || len > LR_MOIST_MAX) {
+			return BT_GATT_ITER_CONTINUE;
+		}
+		const uint8_t *m = data;
+		k_spinlock_key_t k = k_spin_lock(&lock);
+
+		st.moist_n = len;
+		for (int i = 0; i < len; i++) {
+			st.moist[i] = (m[i] <= 100) ? m[i] : LR_MOIST_INVALID;
+		}
+		st.last_rx_ms = k_uptime_get();
+		k_spin_unlock(&lock, k);
+		LOG_INF("soil moisture x%u, first %u %%", (unsigned int)len, m[0]);
+		return BT_GATT_ITER_CONTINUE;
+	}
 	if (len < 4) {
 		return BT_GATT_ITER_CONTINUE;
 	}
@@ -151,13 +169,13 @@ static void on_subscribed(struct bt_conn *c, uint8_t err, struct bt_gatt_subscri
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		return;
 	}
-	if (++subscribed == 2) {
+	if (++subscribed == subscribe_expected) {
 		k_spinlock_key_t k = k_spin_lock(&lock);
 
 		st.connected = true;
 		st.last_rx_ms = k_uptime_get();
 		k_spin_unlock(&lock, k);
-		LOG_INF("Subscribed to heartbeat + light_lux");
+		LOG_INF("Subscribed to %d characteristics", subscribed);
 	}
 }
 
@@ -177,7 +195,7 @@ static int subscribe(struct bt_gatt_subscribe_params *p, struct bt_gatt_discover
 	return bt_gatt_subscribe(conn, p);
 }
 
-static uint16_t hb_handle, lux_handle;
+static uint16_t hb_handle, lux_handle, moist_handle;
 
 static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			   struct bt_gatt_discover_params *p)
@@ -189,6 +207,8 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			hb_handle = chrc->value_handle;
 		} else if (!bt_uuid_cmp(chrc->uuid, &lux_uuid.uuid)) {
 			lux_handle = chrc->value_handle;
+		} else if (!bt_uuid_cmp(chrc->uuid, &moist_uuid.uuid)) {
+			moist_handle = chrc->value_handle;
 		}
 		return BT_GATT_ITER_CONTINUE;
 	}
@@ -200,8 +220,10 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 		return BT_GATT_ITER_STOP;
 	}
 	subscribed = 0;
+	subscribe_expected = moist_handle ? 3 : 2;
 	if (subscribe(&sub_hb, &ccc_disc_hb, hb_handle) ||
-	    subscribe(&sub_lux, &ccc_disc_lux, lux_handle)) {
+	    subscribe(&sub_lux, &ccc_disc_lux, lux_handle) ||
+	    (moist_handle && subscribe(&sub_moist, &ccc_disc_moist, moist_handle))) {
 		LOG_WRN("subscribe request failed");
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
@@ -210,7 +232,7 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 
 static void start_discovery(struct bt_conn *c)
 {
-	hb_handle = lux_handle = 0;
+	hb_handle = lux_handle = moist_handle = 0;
 	memset(&disc, 0, sizeof(disc));
 	disc.func = on_discover;
 	disc.type = BT_GATT_DISCOVER_CHARACTERISTIC;

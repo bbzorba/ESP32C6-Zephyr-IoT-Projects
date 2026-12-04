@@ -73,6 +73,8 @@ struct wifi_json {
 struct lr_json {
 	bool online;
 	double lux;
+	int moisture[8]; /* percent, -1 = no reading */
+	size_t moisture_len;
 	uint32_t heartbeat;
 	uint32_t age_s;
 };
@@ -100,6 +102,8 @@ struct status_json {
 	struct wifi_json wifi;
 	struct scan_json scan;
 	struct lr_json living_room;
+	uint32_t mqtt_ok_at;
+	int32_t mqtt_err;
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -129,6 +133,7 @@ static const struct json_obj_descr wifi_descr[] = {
 static const struct json_obj_descr lr_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct lr_json, online, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, lux, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_ARRAY(struct lr_json, moisture, 8, moisture_len, JSON_TOK_NUMBER),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, heartbeat, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, age_s, JSON_TOK_UINT),
 };
@@ -156,6 +161,8 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_OBJECT(struct status_json, wifi, wifi_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, scan, scan_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, living_room, lr_descr),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_ok_at, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_err, JSON_TOK_NUMBER),
 };
 
 /* --- /api/devices --- */
@@ -187,7 +194,7 @@ static const struct json_obj_descr devices_descr[] = {
  */
 static struct status_json status;
 static struct devices_json devices;
-static char status_buf[1280];
+static char status_buf[1408];
 static char devices_buf[CONFIG_APP_MAX_DEVICES * 160 + 64];
 
 static void fill_status(void)
@@ -199,6 +206,8 @@ static void fill_status(void)
 
 	memset(&status, 0, sizeof(status));
 	status.now = k_uptime_seconds();
+	status.mqtt_ok_at = mqtt_pub_last_ok();
+	status.mqtt_err = mqtt_pub_last_err();
 	strncpy(status.fw, ota_version(), sizeof(status.fw) - 1);
 	status.fw_confirmed = ota_confirmed();
 	strncpy(status.bl, bl_update_result(), sizeof(status.bl) - 1);
@@ -233,6 +242,13 @@ static void fill_status(void)
 		.heartbeat = r.lr_heartbeat,
 		.age_s = r.lr_age_s,
 	};
+	if (r.lr_online) {
+		status.living_room.moisture_len = r.lr_moist_n;
+		for (int i = 0; i < r.lr_moist_n; i++) {
+			status.living_room.moisture[i] =
+				r.lr_moist[i] <= 100 ? r.lr_moist[i] : -1;
+		}
+	}
 
 	status.wifi.online = wifi_is_online();
 	if (iface != NULL) {

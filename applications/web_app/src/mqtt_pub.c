@@ -31,6 +31,9 @@
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/wifi_mgmt.h>
 #include <zephyr/random/random.h>
+#if defined(CONFIG_APP_MQTT_TLS)
+#include <zephyr/net/tls_credentials.h>
+#endif
 
 #include "app.h"
 
@@ -106,6 +109,13 @@ static struct mqtt_topic will_topic = {
 	.qos = MQTT_QOS_0_AT_MOST_ONCE,
 };
 static struct mqtt_utf8 will_message = MQTT_UTF8_LITERAL("offline");
+
+static atomic_t last_err;
+
+int mqtt_pub_last_err(void)
+{
+	return (int)atomic_get(&last_err);
+}
 
 uint32_t mqtt_pub_last_ok(void)
 {
@@ -190,6 +200,32 @@ static int resolve_broker(void)
 	return 0;
 }
 
+#if defined(CONFIG_APP_MQTT_TLS)
+#define MQTT_CA_TAG 0x4d51 /* "MQ" */
+static const uint8_t mqtt_ca[] = {
+#include "mqtt_ca.der.inc"
+};
+static const sec_tag_t mqtt_sec_tags[] = { MQTT_CA_TAG };
+
+static int tls_setup(void)
+{
+	static bool done;
+	int ret;
+
+	if (done) {
+		return 0;
+	}
+	ret = tls_credential_add(MQTT_CA_TAG, TLS_CREDENTIAL_CA_CERTIFICATE,
+				 mqtt_ca, sizeof(mqtt_ca));
+	if (ret && ret != -EEXIST) {
+		LOG_ERR("Cannot load MQTT CA (%d)", ret);
+		return ret;
+	}
+	done = true;
+	return 0;
+}
+#endif
+
 static int broker_connect(void)
 {
 	static char client_id[24];
@@ -224,7 +260,21 @@ if (sizeof(CONFIG_APP_MQTT_USER) > 1) {
 	client.rx_buf_size = sizeof(rx_buf);
 	client.tx_buf = tx_buf;
 	client.tx_buf_size = sizeof(tx_buf);
+#if defined(CONFIG_APP_MQTT_TLS)
+	ret = tls_setup();
+	if (ret) {
+		return ret;
+	}
+	client.transport.type = MQTT_TRANSPORT_SECURE;
+	client.transport.tls.config = (struct mqtt_sec_config){
+		.peer_verify = TLS_PEER_VERIFY_REQUIRED,
+		.sec_tag_list = mqtt_sec_tags,
+		.sec_tag_count = ARRAY_SIZE(mqtt_sec_tags),
+		.hostname = CONFIG_APP_MQTT_BROKER,
+	};
+#else
 	client.transport.type = MQTT_TRANSPORT_NON_SECURE;
+#endif
 
 	ret = mqtt_connect(&client);
 	if (ret) {
@@ -232,7 +282,11 @@ if (sizeof(CONFIG_APP_MQTT_USER) > 1) {
 		return ret;
 	}
 
+#if defined(CONFIG_APP_MQTT_TLS)
+	fds[0].fd = client.transport.tls.sock;
+#else
 	fds[0].fd = client.transport.tcp.sock;
+#endif
 	fds[0].events = ZSOCK_POLLIN;
 	if (zsock_poll(fds, 1, CONNACK_WAIT_MS) > 0) {
 		mqtt_input(&client);
@@ -259,7 +313,7 @@ static int publish_state(void)
 	struct readings r;
 	struct hub_json hub;
 	struct env_json env;
-	char hub_buf[192], env_buf[224];
+	char hub_buf[192], env_buf[224], moist_buf[48];
 	uint32_t ts;
 	size_t len;
 	int ret;
@@ -293,6 +347,17 @@ static int publish_state(void)
 		return ret;
 	}
 
+	/* soil moisture percent per sensor, -1 = no reading; empty when offline */
+	moist_buf[0] = '\0';
+	if (r.lr_online) {
+		size_t mo = 0;
+
+		for (int i = 0; i < r.lr_moist_n && mo < sizeof(moist_buf) - 6; i++) {
+			mo += snprintf(moist_buf + mo, sizeof(moist_buf) - mo, "%s%d", i ? "," : "",
+				       r.lr_moist[i] <= 100 ? r.lr_moist[i] : -1);
+		}
+	}
+
 	/* {"ts":..,"hub":{...},"env":{...},"living_room":{...},"nodes":{"now":..,"nodes":[...]}}
 	 * "ts": when the readings were taken, left out until the clock is synced
 	 */
@@ -305,9 +370,9 @@ static int publish_state(void)
 	}
 	len += snprintf(payload + len, sizeof(payload) - len,
 			"\"hub\":%s,\"env\":%s,\"living_room\":{\"online\":%s,\"lux\":%.1f,"
-			"\"age_s\":%u},\"nodes\":",
+			"\"moisture\":[%s],\"age_s\":%u},\"nodes\":",
 			hub_buf, env_buf, r.lr_online ? "true" : "false", r.lr_online ? r.lux : 0.0,
-			(unsigned int)r.lr_age_s);
+			moist_buf, (unsigned int)r.lr_age_s);
 	ret = nodes_encode(payload + len, sizeof(payload) - len - 1);
 	if (ret) {
 		return ret;
@@ -331,7 +396,9 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 		if (!connected) {
 			/* Wait for a tick so we only try while there is work */
 			k_sem_take(&publish_sem, K_FOREVER);
-			if (!wifi_is_online() || broker_connect() != 0) {
+			ret = wifi_is_online() ? broker_connect() : -ENETDOWN;
+			atomic_set(&last_err, ret);
+			if (ret != 0) {
 				k_sleep(RETRY_AFTER);
 				continue;
 			}
@@ -387,5 +454,5 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 	}
 }
 
-K_THREAD_DEFINE(mqtt_tid, 3072, mqtt_thread, NULL, NULL, NULL,
+K_THREAD_DEFINE(mqtt_tid, IS_ENABLED(CONFIG_APP_MQTT_TLS) ? 4608 : 3072, mqtt_thread, NULL, NULL, NULL,
 		K_LOWEST_APPLICATION_THREAD_PRIO, 0, 0);

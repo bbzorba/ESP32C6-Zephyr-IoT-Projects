@@ -28,6 +28,13 @@ target_sources(app PRIVATE
 )
 target_include_directories(app PRIVATE ../ble_central/src)
 
+# mbedtls_user.h (MBEDTLS_USER_CONFIG_FILE) must be visible to the mbedTLS library
+zephyr_include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+
+# MQTT broker trust anchor (DER), compiled in as a byte array
+set(gen_dir ${ZEPHYR_BINARY_DIR}/include/generated)
+generate_inc_file_for_target(app certs/amazon_root_ca1.der ${gen_dir}/mqtt_ca.der.inc)
+
 # The ARP cache API (net_arp_foreach) is internal to the Ethernet L2
 target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/net/l2/ethernet)
 

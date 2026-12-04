@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <title>Home Hub</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--fg:#1c1f24;--mut:#6b7280;--line:#e5e7eb;--ok:#16a34a;--off:#9ca3af;--acc:#2563eb}
-@media (prefers-color-scheme:dark){:root{--bg:#111318;--card:#1b1e25;--fg:#e8eaee;--mut:#9aa1ac;--line:#2a2e37;--ok:#22c55e;--off:#5b6170;--acc:#60a5fa}}
+:root{--warn:#ca8a04;--bad:#dc2626;--bg:#f5f6f8;--card:#fff;--fg:#1c1f24;--mut:#6b7280;--line:#e5e7eb;--ok:#16a34a;--off:#9ca3af;--acc:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#111318;--card:#1b1e25;--fg:#e8eaee;--mut:#9aa1ac;--line:#2a2e37;--ok:#22c55e;--off:#5b6170;--acc:#60a5fa;--warn:#eab308;--bad:#f87171}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 main{max-width:960px;margin:0 auto;padding:16px}
@@ -33,6 +33,11 @@ th{color:var(--mut);font-weight:500;font-size:13px}
 tr.off td{color:var(--mut)}
 .tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;margin-left:6px;color:var(--mut)}
 .err{color:#dc2626}
+.badge{font-size:11px;font-weight:600;border:1px solid currentColor;border-radius:999px;padding:1px 8px;margin-left:8px;color:var(--mut);vertical-align:middle}
+.badge.on{color:var(--ok)}
+.sub{font-size:13px;font-weight:400}
+#lrsoil{display:contents}
+.good{color:var(--ok)}.fair{color:var(--warn)}.poor{color:var(--bad)}
 </style>
 </head>
 <body>
@@ -40,7 +45,7 @@ tr.off td{color:var(--mut)}
 <h1><span id="hubdot" class="dot"></span>Home Hub</h1>
 
 <section class="card">
-<div class="row"><h2>Bedroom (BME688, SCD40)</h2><span class="mut" id="envage"></span></div>
+<div class="row"><h2>Bedroom <span id="envbadge" class="badge">Offline</span></h2><span class="mut" id="envage"></span></div>
 <div class="grid" id="envgrid">
 <div class="bme"><div class="k">Temperature</div><div class="v" id="etemp">–</div></div>
 <div class="bme"><div class="k">Humidity</div><div class="v" id="ehum">–</div></div>
@@ -50,14 +55,14 @@ tr.off td{color:var(--mut)}
 </section>
 
 <section class="card">
-<div class="row"><h2><span id="lrdot" class="dot"></span> Living room (nRF54L15, TSL2591)</h2><span class="mut" id="lrage"></span></div>
+<div class="row"><h2>Living room <span id="lrbadge" class="badge">Offline</span></h2></div>
 <div class="grid">
 <div><div class="k">Light</div><div class="v" id="lrlux">–</div></div>
-<div><div class="k">Heartbeat</div><div class="v" id="lrhb">–</div></div></div>
+<div id="lrsoil"></div></div>
 </section>
 
 <section class="card">
-<h2>Hub (ESP32-C6)</h2>
+<h2>Hub <span id="hubbadge" class="badge">Offline</span></h2>
 <div class="grid">
 <div><div class="k">Chip temperature</div><div class="v" id="temp">–</div></div>
 <div><div class="k">CPU load</div><div class="v" id="cpu">–</div></div>
@@ -124,6 +129,7 @@ async function loadStatus() {
   const s = await getJson('/api/status');
   hubNow = s.now;
   $('hubdot').className = 'dot' + (s.wifi.online ? ' on' : '');
+  badge('hubbadge', true);
   $('temp').textContent = s.chip_ok ? s.chip_temp_c.toFixed(1) + ' °C' : 'n/a';
   $('cpu').textContent = s.cpu_load_pct.toFixed(1) + ' %';
   $('fw').textContent = 'v' + s.fw + (s.fw_confirmed ? '' : ' (trial)');
@@ -155,6 +161,7 @@ function renderEnv(e) {
   $('co2tile').style.display = co2 ? '' : 'none';
   $('envgrid').style.display = bme || co2 ? '' : 'none';
   $('envage').textContent = bme || co2 ? 'updated ' + ago(e.at) : '';
+  badge('envbadge', bme || co2);
   if (!e.present) msg.push('No BME688 detected.' + wiring);
   else if (!e.ok) msg.push('BME688: waiting for a reading…');
   if (!e.co2_present) msg.push('No SCD40 detected.' + wiring);
@@ -168,12 +175,49 @@ function renderEnv(e) {
   if (co2) $('eco2').textContent = e.co2_ppm + ' ppm';
 }
 
+function badge(id, on) {
+  const b = $(id);
+  b.className = 'badge' + (on ? ' on' : '');
+  b.textContent = on ? 'Online' : 'Offline';
+}
+
+// Plant-friendly ratings: [upper bound (exclusive), word, class]
+const LIGHT = [[50, 'Dark', 'poor'], [500, 'Dim', 'fair'], [2000, 'Moderate', 'good'],
+  [10000, 'Bright', 'good'], [Infinity, 'Very bright', 'fair']];
+const MOIST = [[30, 'Dry', 'poor'], [60, 'OK', 'good'], [Infinity, 'Wet', 'fair']];
+const rate = (t, v) => t.find(x => v < x[0]);
+
+// Sets a tile to "value" plus a coloured word (textContent only)
+function setTile(el, text, r) {
+  el.textContent = text;
+  el.className = 'v' + (r ? ' ' + r[2] : '');
+  if (r) {
+    const w = document.createElement('span');
+    w.className = 'sub';
+    w.textContent = ' ' + r[1];
+    el.appendChild(w);
+  }
+}
+
 function renderLiving(l) {
   if (!l) return;
-  $('lrdot').className = 'dot' + (l.online ? ' on' : '');
-  $('lrlux').textContent = l.online ? (l.lux >= 100 ? l.lux.toFixed(0) : l.lux.toFixed(1)) + ' lx' : '–';
-  $('lrhb').textContent = l.heartbeat ? '#' + l.heartbeat : '–';
-  $('lrage').textContent = l.online ? 'updated ' + (l.age_s < 5 ? 'just now' : l.age_s + ' s ago') : 'offline';
+  badge('lrbadge', l.online);
+  const lux = Number(l.lux);
+  setTile($('lrlux'), l.online ? (lux >= 100 ? lux.toFixed(0) : lux.toFixed(1)) + ' lx' : '–',
+    l.online ? rate(LIGHT, lux) : null);
+  // One tile per soil sensor (-1 = no reading)
+  const soil = l.online && Array.isArray(l.moisture) ? l.moisture.slice(0, 8) : [];
+  const box = $('lrsoil');
+  box.replaceChildren();
+  (soil.length ? soil : [-1]).forEach((m, i, arr) => {
+    const t = document.createElement('div'), k = document.createElement('div'), v = document.createElement('div');
+    const ok = Number.isFinite(m) && m >= 0 && m <= 100;
+    k.className = 'k';
+    k.textContent = arr.length > 1 ? 'Soil moisture ' + (i + 1) : 'Soil moisture';
+    t.append(k, v);
+    setTile(v, ok ? m + ' %' : '–', ok ? rate(MOIST, m) : null);
+    box.appendChild(t);
+  });
 }
 
 // One card per client node; values with no unit are shown as given

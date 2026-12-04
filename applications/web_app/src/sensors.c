@@ -9,6 +9,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/sensor.h>
 
+#include <string.h>
 #include "app.h"
 #include "living_room_ble.h"
 
@@ -79,6 +80,8 @@ void sensors_sample(void)
 		r.lr_online = lr.connected && lr.have_data && r.lr_age_s < 30;
 		r.lr_heartbeat = lr.heartbeat;
 		r.lux = lr.milli_lux / 1000.0;
+		r.lr_moist_n = MIN(lr.moist_n, sizeof(r.lr_moist));
+		memcpy(r.lr_moist, lr.moist, r.lr_moist_n);
 	}
 
 	k_mutex_lock(&lock, K_FOREVER);

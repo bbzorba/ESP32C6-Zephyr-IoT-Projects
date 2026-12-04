@@ -39,8 +39,16 @@ config APP_MQTT_PASSWORD
 	string "MQTT password"
 	default ""
 
+config APP_MQTT_TLS
+	bool "MQTT over TLS (server certificate and host name are checked)"
+	default y
+	help
+	  Trust anchor: certs/amazon_root_ca1.der (broker.hivemq.com chain).
+	  Change the CA file when you change the broker.
+
 config APP_MQTT_BROKER_PORT
-	int "MQTT broker port (plain TCP)"
+	int "MQTT broker port"
+	default 8883 if APP_MQTT_TLS
 	default 1883
 
 config APP_MQTT_TOPIC_PREFIX

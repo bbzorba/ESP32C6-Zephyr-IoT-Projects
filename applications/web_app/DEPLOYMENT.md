@@ -17,7 +17,10 @@ git-ignored `keys/`. System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTU
 | Serial log | `make monitor` |
 | Debug (VS Code, OpenOCD) | `make debug`, then F5 |
 
-Bump `applications/web_app/VERSION` before an OTA. Rollback images are kept in
+Bump `applications/web_app/VERSION` before an OTA. MQTT uses TLS on 8883
+(`CONFIG_APP_MQTT_TLS`, CA in `certs/`); changing the broker means changing the
+CA. RAM is ~99.9 % used (TLS buffers): trim before adding big buffers.
+`/api/status` shows `mqtt_err` (last connect result) and `mqtt_ok_at`. Rollback images are kept in
 `/mnt/f/dev/.claude-notes/rollback-web_app-*.signed.bin`.
 
 ## Living-room node (nRF54L15 DK) — `nRF54L15-Zephyr-BLE-Projects`
@@ -39,6 +42,9 @@ writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
 Never write `[255,false]` alone: it disconnects the on-board debugger.
 Wire the TSL2591 VIN to a plain VDD header pin (VDD:IO gives it no power; 3Vo is
 an output). The boot log scans I2C22 and should show `answers at 0x29`.
+Soil moisture (HW390): VCC on P2.01 (switched), AOUT on P1.14 (AIN7; port P2
+has no analog input), GND on GND. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in
+`src/moisture.h`.
 
 ## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
 

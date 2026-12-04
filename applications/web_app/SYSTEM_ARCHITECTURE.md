@@ -1,0 +1,64 @@
+# Home system architecture
+
+Brief overview of the whole home sensing system. Hub firmware internals:
+[ARCHITECTURE.md](ARCHITECTURE.md). Build/flash/debug: [DEPLOYMENT.md](DEPLOYMENT.md).
+**Keep this file up to date when a node, sensor or link is added or changed.**
+
+## Nodes
+
+| Node | Hardware | Role | Sensors | Link to hub | Repo |
+|---|---|---|---|---|---|
+| Home Hub | ESP32-C6 DevKitC, Zephyr + MCUboot | Collects, serves, publishes | BME688, SCD40 (Bedroom, I2C0 GPIO6/7), die temp | — | ESP32C6-Zephyr-IoT-Projects `applications/web_app` |
+| Living-room node | nRF54L15 DK, NCS/Zephyr | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, 3.3 V) | BLE, LESC encrypted; heartbeat 5 s, lux notify | nRF54L15-Zephyr-BLE-Projects `applications/ble_heartbeat` |
+| i.MX node | NXP FRDM i.MX 8M Plus, Linux | Reports board metrics | CPU temp, system | HTTP POST `/api/node` every 10 s, `X-Hub-Token` | NXP-imx8MPlus-applications `home_hub_node` |
+| Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
+
+## Block diagram
+
+```mermaid
+flowchart LR
+    subgraph LAN["Home LAN"]
+        BME["BME688 + SCD40<br/>(Bedroom)"] -- I2C0 --> HUB["ESP32-C6 Home Hub<br/>HTTP :80 · BLE central · MQTT client"]
+        TSL["TSL2591<br/>(Living room)"] -- I2C22 --> NRF["nRF54L15 node<br/>BLE peripheral"]
+        NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux" --> HUB
+        IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token" --> HUB
+        LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
+        PC["Dev PC (WSL)"] -- "mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
+        PC -- "J-Link USB" --> NRF
+    end
+    HUB -- "MQTT :1883<br/>state / history / status" --> BRK[("broker.hivemq.com")]
+    BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Hub · 24 h charts"]
+```
+
+## Activity diagram (one 10 s hub cycle)
+
+```mermaid
+flowchart TD
+    T([Sampler tick, every 10 s]) --> W[Feed watchdog]
+    W --> S[Read BME688 / SCD40 / die temp]
+    S --> L[Take latest living-room BLE data<br/>online if heartbeat < 30 s old]
+    L --> H[Add to 5-min history bucket]
+    H --> M{Wi-Fi + MQTT up?}
+    M -- yes --> P[Publish state JSON<br/>+ history when a bucket closes]
+    M -- no --> R[Reconnect later; reboot if stalled 15 min]
+    P --> Q{LAN scan due?}
+    R --> Q
+    Q -- every 10 min --> SC[Scan LAN devices]
+    Q -- no --> T
+    SC --> T
+
+    subgraph ASYNC["Async on the hub"]
+        B1[BLE: scan → connect → pair → subscribe] --> B2[Notify: heartbeat / lux → cache]
+        B2 -. link lost .-> B1
+        N1[HTTP POST /api/node] --> N2{Token OK?} -- yes --> N3[Store node report]
+        N2 -- no --> N4[401 + failed-auth count / lockout]
+    end
+```
+
+## Security (summary)
+
+Token header on all `/api/*` (fail closed, lockout after 5 failures); BLE link
+encrypted (LESC); signed images only (MCUboot ECDSA P-256) with rollback;
+website CSP + SRI + payload validation. Open items: MQTT is plaintext on a
+public broker, mcumgr UDP has no authentication. Details:
+`/mnt/f/dev/.claude-notes/hub-security-report.md`.

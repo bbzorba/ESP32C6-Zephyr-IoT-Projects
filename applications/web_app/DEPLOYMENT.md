@@ -1,0 +1,56 @@
+# Deployment: build, flash, debug
+
+All commands run in WSL from the repo root. Secrets (Wi-Fi password, API
+token, MQTT credentials) live in git-ignored `wifi.conf`; the signing key in
+git-ignored `keys/`. System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
+
+## Home Hub (ESP32-C6) — `ESP32C6-Zephyr-IoT-Projects`
+
+| Step | Command |
+|---|---|
+| One-time setup | `make setup` (venv, west, Zephyr, blobs, imgtool) |
+| Build (sysbuild + MCUboot) | `make build` (default `COMPILE_DIR=applications/web_app`) |
+| Update over Wi-Fi (normal) | `make ota [HUB_IP=192.168.178.172]` → trial boot, auto-confirm when online, else rollback |
+| Update bootloader over Wi-Fi | `make ota-bootloader` |
+| First flash / USB | `make flash [PORT=...]` |
+| Recover app over USB | `make recover [PORT=...]` |
+| Serial log | `make monitor` |
+| Debug (VS Code, OpenOCD) | `make debug`, then F5 |
+
+Bump `applications/web_app/VERSION` before an OTA. Rollback images are kept in
+`/mnt/f/dev/.claude-notes/rollback-web_app-*.signed.bin`.
+
+## Living-room node (nRF54L15 DK) — `nRF54L15-Zephyr-BLE-Projects`
+
+The J-Link is attached to Windows, so the `-win` targets call the Windows tools.
+
+| Step | Command |
+|---|---|
+| Setup | `make setup` |
+| Build | `make build APP=ble_heartbeat` |
+| Flash | `make flash-win APP=ble_heartbeat` |
+| Serial log (COM24) | `make monitor-win` |
+| BLE test from PC | `make ble-test` |
+| Debug | `make debug APP=ble_heartbeat` |
+
+DK supply: VDD must be 3.3 V for the TSL2591 (board default 1.8 V). Set without
+a GUI with `nrfutil device x-execute-batch` (board-controller SMP group 64),
+writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
+Never write `[255,false]` alone: it disconnects the on-board debugger.
+
+## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
+
+`make` (cross-build), `make deploy` (copy to the board), systemd unit
+`home-hub-node.service` with `HUB_HOST` and `HUB_TOKEN` (= hub API token).
+
+## Website — `bbzorba.github.io`
+
+`python build.py` builds locally. Push to `main` deploys via GitHub Actions
+(`pages.yml`). Check https://bbzorba.github.io/live afterwards.
+
+## Verify after a deployment
+
+1. `GET /api/status` with `X-Hub-Token`: `fw` is the new version, `fw_confirmed` is true.
+2. Values change every 10 s; `living_room.online` is true.
+3. The MQTT `bbzorba/home-hub/v1/state` topic arrives every ~10 s.
+4. The live page shows fresh data with no console errors.

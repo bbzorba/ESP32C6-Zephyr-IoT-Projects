@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>Home Hub</title>
 <style>
 :root{--bg:#f5f6f8;--card:#fff;--fg:#1c1f24;--mut:#6b7280;--line:#e5e7eb;--ok:#16a34a;--off:#9ca3af;--acc:#2563eb}
@@ -92,8 +94,21 @@ function dur(s) {
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const ago = t => t ? (hubNow - t < 5 ? 'just now' : dur(hubNow - t) + ' ago') : '–';
 
-async function getJson(url, opts) {
-  const r = await fetch(url, opts);
+async function getJson(url) {
+  let r = await fetch(url, { headers: { 'X-Hub-Token': hubToken() } });
+  if (r.status === 401) r = await fetch(url, { headers: { 'X-Hub-Token': hubToken(true) } });
+  if (!r.ok) throw new Error(url + ': HTTP ' + r.status);
+  return r.json();
+}
+
+function hubToken(reset) {
+  let t = reset ? '' : localStorage.getItem('hubToken');
+  if (!t) { t = prompt('Hub API token (CONFIG_APP_API_TOKEN):') || ''; localStorage.setItem('hubToken', t); }
+  return t;
+}
+async function postJson(url) {
+  let r = await fetch(url, { method: 'POST', headers: { 'X-Hub-Token': hubToken() } });
+  if (r.status === 401) r = await fetch(url, { method: 'POST', headers: { 'X-Hub-Token': hubToken(true) } });
   if (!r.ok) throw new Error(url + ': HTTP ' + r.status);
   return r.json();
 }
@@ -200,7 +215,7 @@ async function tick() {
 
 $('scanbtn').onclick = async () => {
   $('scanbtn').disabled = true;
-  try { await getJson('/api/scan', { method: 'POST' }); } catch (e) { $('err').textContent = e.message; }
+  try { await postJson('/api/scan'); } catch (e) { $('err').textContent = e.message; }
   tick();
 };
 $('onlyon').onchange = render;

@@ -2,7 +2,8 @@
  * HTTP server: the dashboard page and a small JSON API, encoded with
  * Zephyr's JSON library.
  *
- *   GET  /             dashboard (gzipped, served from flash)
+ *   All /api calls need the X-Hub-Token header (CONFIG_APP_API_TOKEN).
+ *   GET  /             dashboard (gzipped, served from flash, no data)
  *   GET  /api/status   hub + BME688 readings, Wi-Fi, scan state
  *   GET  /api/devices  LAN device list
  *   POST /api/scan     start a LAN scan now
@@ -13,6 +14,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -240,9 +242,124 @@ static void fill_status(void)
 	};
 }
 
+HTTP_SERVER_REGISTER_HEADER_CAPTURE(hub_token_hdr, "X-Hub-Token");
+
+/* Constant-time check of X-Hub-Token against CONFIG_APP_API_TOKEN.
+ * An empty configured token refuses everything.
+ */
+#define AUTH_MAX_FAILS   5
+#define AUTH_LOCKOUT_MS  5000
+#define AUTH_WINDOW_MS   60000
+
+static uint32_t auth_fails;
+static int64_t auth_first_fail, auth_locked_until;
+
+static bool authorized_check(const struct http_request_ctx *req);
+
+/* Global failed-auth counter: 5 failures within 60 s lock every API call out
+ * for 5 s and log a warning (no per-IP table, the hub is LAN-only).
+ */
+static bool authorized(const struct http_request_ctx *req)
+{
+	int64_t now = k_uptime_get();
+
+	if (now < auth_locked_until) {
+		return false;
+	}
+	if (authorized_check(req)) {
+		auth_fails = 0;
+		return true;
+	}
+	if (auth_fails == 0 || now - auth_first_fail > AUTH_WINDOW_MS) {
+		auth_fails = 0;
+		auth_first_fail = now;
+	}
+	auth_fails++;
+	LOG_WRN("API auth failed (%u in window)", auth_fails);
+	if (auth_fails >= AUTH_MAX_FAILS) {
+		LOG_WRN("Repeated 401s: API locked for %d ms", AUTH_LOCKOUT_MS);
+		auth_locked_until = now + AUTH_LOCKOUT_MS;
+		auth_fails = 0;
+	}
+	return false;
+}
+
+static bool authorized_check(const struct http_request_ctx *req)
+{
+	const char *tok = CONFIG_APP_API_TOKEN;
+	size_t tlen = strlen(tok);
+	uint8_t diff = 1;
+
+	if (tlen == 0) {
+		return false;
+	}
+	for (size_t i = 0; i < req->header_count; i++) {
+		const struct http_header *h = &req->headers[i];
+
+		if (h->name != NULL && h->value != NULL && strcasecmp(h->name, "X-Hub-Token") == 0) {
+			size_t vlen = strlen(h->value);
+
+			diff = vlen != tlen;
+			for (size_t j = 0; j < tlen; j++) {
+				diff |= (uint8_t)(tok[j] ^ h->value[j % (vlen ? vlen : 1)]);
+			}
+			break;
+		}
+	}
+	return diff == 0;
+}
+
+/* Zephyr hands the captured headers over in the first callback of a request
+ * only (not in the final one), so the verdict is kept per client connection.
+ */
+static struct { const void *client; bool ok; } auth_slots[2 * CONFIG_HTTP_SERVER_MAX_CLIENTS];
+
+static void auth_note(struct http_client_ctx *client, const struct http_request_ctx *req)
+{
+	size_t free_i = ARRAY_SIZE(auth_slots), i;
+
+	if (req->headers_status == HTTP_HEADER_STATUS_NONE) {
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(auth_slots); i++) {
+		if (auth_slots[i].client == client) {
+			break;
+		}
+		if (auth_slots[i].client == NULL && free_i == ARRAY_SIZE(auth_slots)) {
+			free_i = i;
+		}
+	}
+	if (i == ARRAY_SIZE(auth_slots)) {
+		i = free_i == ARRAY_SIZE(auth_slots) ? 0 : free_i;
+		auth_slots[i].client = client;
+	}
+	auth_slots[i].ok = authorized(req);
+}
+
+static bool auth_ok(struct http_client_ctx *client, const struct http_request_ctx *req)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(auth_slots); i++) {
+		if (auth_slots[i].client == client) {
+			return auth_slots[i].ok;
+		}
+	}
+	return false;
+}
+
+static void deny(struct http_response_ctx *rsp)
+{
+	rsp->status = HTTP_401_UNAUTHORIZED;
+	rsp->body_len = 0;
+	rsp->final_chunk = true;
+}
+
 static const struct http_header json_headers[] = {
 	{ .name = "Content-Type", .value = "application/json" },
 	{ .name = "Cache-Control", .value = "no-store" },
+	{ .name = "X-Content-Type-Options", .value = "nosniff" },
+	{ .name = "Referrer-Policy", .value = "no-referrer" },
+	{ .name = "Content-Security-Policy", .value = "default-src 'none'" },
+	{ .name = "X-Frame-Options", .value = "DENY" },
 };
 
 static void json_response(struct http_response_ctx *rsp, const char *body, int ret)
@@ -266,7 +383,12 @@ static int status_handler(struct http_client_ctx *client, enum http_data_status 
 			  const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			  void *user_data)
 {
+	auth_note(client, req);
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
 		fill_status();
 		json_response(rsp, status_buf,
 			      json_obj_encode_buf(status_descr, ARRAY_SIZE(status_descr), &status,
@@ -279,7 +401,12 @@ static int devices_handler(struct http_client_ctx *client, enum http_data_status
 			   const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			   void *user_data)
 {
+	auth_note(client, req);
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
 		devices.now = k_uptime_seconds();
 		devices.devices_len = lan_scan_snapshot(devices.devices,
 							ARRAY_SIZE(devices.devices), NULL);
@@ -294,8 +421,15 @@ static int scan_handler(struct http_client_ctx *client, enum http_data_status st
 			const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			void *user_data)
 {
+	auth_note(client, req);
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
-		bool started = lan_scan_request();
+		bool started;
+
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
+		started = lan_scan_request();
 
 		LOG_INF("Manual scan requested (%s)", started ? "started" : "already running");
 		json_response(rsp, started ? "{\"started\":true}" : "{\"started\":false}", 0);
@@ -307,6 +441,7 @@ static int node_post_handler(struct http_client_ctx *client, enum http_data_stat
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
 {
+	auth_note(client, req);
 	/* The body can arrive in several chunks */
 	static char body[2048];
 	static size_t len;
@@ -324,8 +459,14 @@ static int node_post_handler(struct http_client_ctx *client, enum http_data_stat
 	len += req->data_len;
 
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
-		int ret = nodes_report(body, len);
+		int ret;
 
+		if (!auth_ok(client, req)) {
+			len = 0;
+			deny(rsp);
+			return 0;
+		}
+		ret = nodes_report(body, len);
 		len = 0;
 		if (ret) {
 			rsp->status = HTTP_400_BAD_REQUEST;
@@ -342,6 +483,7 @@ static int co2_cal_handler(struct http_client_ctx *client, enum http_data_status
 			   const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			   void *user_data)
 {
+	auth_note(client, req);
 	static char body[16];
 	static size_t len;
 
@@ -356,6 +498,11 @@ static int co2_cal_handler(struct http_client_ctx *client, enum http_data_status
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
 		int ppm, ret;
 
+		if (!auth_ok(client, req)) {
+			len = 0;
+			deny(rsp);
+			return 0;
+		}
 		body[len] = '\0';
 		ppm = len > 0 ? atoi(body) : 420;
 		len = 0;
@@ -375,9 +522,14 @@ static int nodes_get_handler(struct http_client_ctx *client, enum http_data_stat
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
 {
+	auth_note(client, req);
 	static char buf[4 * 1400];
 
 	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
 		json_response(rsp, buf, nodes_encode(buf, sizeof(buf)));
 	}
 	return 0;

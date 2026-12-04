@@ -162,7 +162,7 @@ static void resolve_names(void)
 
 		k_mutex_lock(&lock, K_FOREVER);
 		if (name[0] != '\0') {
-			strcpy(devices[i].name, name);
+			snprintf(devices[i].name, sizeof(devices[i].name), "%s", name);
 		}
 		k_mutex_unlock(&lock);
 	}

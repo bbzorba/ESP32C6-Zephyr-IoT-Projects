@@ -2,3 +2,5 @@
 # wifi.conf is git-ignored so the password never ends up in the repo.
 CONFIG_WIFI_CREDENTIALS_STATIC_SSID="MyHomeWiFi"
 CONFIG_WIFI_CREDENTIALS_STATIC_PASSWORD="my-wifi-password"
+# Shared secret for POST /api/node, /api/scan, /api/co2/calibrate (header X-Hub-Token)
+CONFIG_APP_API_TOKEN="change-me-long-random"

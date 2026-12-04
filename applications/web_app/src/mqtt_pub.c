@@ -208,6 +208,15 @@ static int broker_connect(void)
 	client.client_id = (struct mqtt_utf8){ .utf8 = (uint8_t *)client_id,
 					       .size = strlen(client_id) };
 	client.protocol_version = MQTT_VERSION_3_1_1;
+if (sizeof(CONFIG_APP_MQTT_USER) > 1) {
+	static struct mqtt_utf8 mq_user = { .utf8 = (const uint8_t *)CONFIG_APP_MQTT_USER,
+					    .size = sizeof(CONFIG_APP_MQTT_USER) - 1 };
+	static struct mqtt_utf8 mq_pass = { .utf8 = (const uint8_t *)CONFIG_APP_MQTT_PASSWORD,
+					    .size = sizeof(CONFIG_APP_MQTT_PASSWORD) - 1 };
+
+	client.user_name = &mq_user;
+	client.password = &mq_pass;
+}
 	client.will_topic = &will_topic;
 	client.will_message = &will_message;
 	client.will_retain = 1;

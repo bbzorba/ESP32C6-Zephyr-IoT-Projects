@@ -14,12 +14,30 @@ config APP_MAX_DEVICES
 	int "Maximum number of LAN devices remembered"
 	default 64
 
+config APP_API_TOKEN
+	string "Shared secret for state-changing HTTP calls (X-Hub-Token header)"
+	default ""
+	help
+	  Required on POST /api/node, /api/scan and /api/co2/calibrate.
+	  Empty = those calls are refused (fail closed). Set it in wifi.conf
+	  (git-ignored), never here.
+
 config APP_MQTT_BROKER
 	string "MQTT broker for the live web page"
 	default "broker.hivemq.com"
 	help
 	  Public broker by default: anyone who knows the topic can read and
 	  publish. Only sensor values are sent (see src/mqtt_pub.c).
+
+config APP_MQTT_USER
+	string "MQTT user name (empty = anonymous)"
+	default ""
+	help
+	  Set in wifi.conf (git-ignored), not here.
+
+config APP_MQTT_PASSWORD
+	string "MQTT password"
+	default ""
 
 config APP_MQTT_BROKER_PORT
 	int "MQTT broker port (plain TCP)"

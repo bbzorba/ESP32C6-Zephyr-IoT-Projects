@@ -1,9 +1,9 @@
 # Home Hub firmware architecture
 
 ESP32-C6 (RISC-V, 160 MHz, 512 KB HP SRAM, 8 MB SPI flash), Zephyr 4.3,
-System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md); deployment: [DEPLOYMENT.md](DEPLOYMENT.md).
 MCUboot. Boot and update design: [BOOTLOADER.md](BOOTLOADER.md). Build,
-test and interfaces: [README.md](README.md).
+test and interfaces: [README.md](README.md). Whole system:
+[SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md); deployment: [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## 1. System context
 

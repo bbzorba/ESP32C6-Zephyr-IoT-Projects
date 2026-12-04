@@ -20,6 +20,7 @@
 #include <zephyr/sys/reboot.h>
 
 #include "app.h"
+#include "living_room_ble.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -130,6 +131,9 @@ int main(void)
 	watchdog_start();
 	http_server_start();
 	wifi_start();
+	if (lr_ble_start()) {
+		LOG_WRN("BLE central not started, living room disabled");
+	}
 
 	k_timer_start(&sample_timer, K_NO_WAIT, K_SECONDS(SAMPLE_PERIOD_S));
 

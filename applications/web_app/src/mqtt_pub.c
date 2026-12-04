@@ -86,7 +86,7 @@ static struct zsock_pollfd fds[1];
 static uint8_t rx_buf[256];
 static uint8_t tx_buf[512];
 static char payload[4 * 1400 + 512];
-static char hist_buf[8192];     /* history out, and our retained history in */
+static char hist_buf[10240];     /* history out, and our retained history in */
 static bool connected;
 static bool restore_pending;    /* subscribed to our own history, waiting for it */
 static bool unsubscribe_due;
@@ -293,7 +293,7 @@ static int publish_state(void)
 		return ret;
 	}
 
-	/* {"ts":..,"hub":{...},"env":{...},"nodes":{"now":..,"nodes":[...]}}
+	/* {"ts":..,"hub":{...},"env":{...},"living_room":{...},"nodes":{"now":..,"nodes":[...]}}
 	 * "ts": when the readings were taken, left out until the clock is synced
 	 */
 	ts = wallclock_unix(r.at);
@@ -303,8 +303,11 @@ static int publish_state(void)
 	} else {
 		payload[len++] = '{';
 	}
-	len += snprintf(payload + len, sizeof(payload) - len, "\"hub\":%s,\"env\":%s,\"nodes\":",
-			hub_buf, env_buf);
+	len += snprintf(payload + len, sizeof(payload) - len,
+			"\"hub\":%s,\"env\":%s,\"living_room\":{\"online\":%s,\"lux\":%.1f,"
+			"\"age_s\":%u},\"nodes\":",
+			hub_buf, env_buf, r.lr_online ? "true" : "false", r.lr_online ? r.lux : 0.0,
+			(unsigned int)r.lr_age_s);
 	ret = nodes_encode(payload + len, sizeof(payload) - len - 1);
 	if (ret) {
 		return ret;

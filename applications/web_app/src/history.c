@@ -34,7 +34,7 @@ LOG_MODULE_REGISTER(history, LOG_LEVEL_INF);
 #define SLOTS   (24 * 3600 / STEP_S)    /* 288 */
 #define NONE    INT16_MIN
 
-enum { TEMP, HUM, PRES, CO2, NSERIES };
+enum { TEMP, HUM, PRES, CO2, LUX, NSERIES };
 
 static const struct {
 	const char *key;
@@ -45,6 +45,7 @@ static const struct {
 	[HUM]  = { "humidity", 10, 1 },
 	[PRES] = { "pressure_hpa", 10, 1 },
 	[CO2]  = { "co2_ppm", 1, 0 },
+	[LUX]  = { "lux", 1, 0 },          /* clamped to 32767 lx */
 };
 
 static int16_t slot[NSERIES][SLOTS];
@@ -119,6 +120,10 @@ void history_add(const struct readings *r)
 	if (r->co2_state == 0) {
 		sum[CO2] += r->co2_ppm;
 		count[CO2]++;
+	}
+	if (r->lr_online) {
+		sum[LUX] += r->lux;
+		count[LUX]++;
 	}
 	k_mutex_unlock(&lock);
 }

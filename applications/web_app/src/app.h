@@ -67,6 +67,10 @@ struct readings {
 	double pressure_hpa;
 	int co2_state;          /* SCD40: 0 ok, -ENODEV no sensor, -EAGAIN none yet */
 	uint32_t co2_ppm;
+	bool lr_online;         /* living-room-node: link up, heartbeat < 30 s old */
+	uint32_t lr_heartbeat;
+	uint32_t lr_age_s;      /* seconds since its last notification */
+	double lux;             /* living room light (TSL2591) */
 };
 
 void sensors_sample(void);

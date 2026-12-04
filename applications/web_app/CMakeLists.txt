@@ -24,7 +24,9 @@ target_sources(app PRIVATE
   src/ota.c
   src/bl_update.c
   src/web_api.c
+  ../ble_central/src/living_room_ble.c
 )
+target_include_directories(app PRIVATE ../ble_central/src)
 
 # The ARP cache API (net_arp_foreach) is internal to the Ethernet L2
 target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/net/l2/ethernet)

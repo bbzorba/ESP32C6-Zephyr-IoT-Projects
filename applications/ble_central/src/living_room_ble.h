@@ -1,0 +1,32 @@
+/*
+ * BLE central for the nRF54L15 "living-room-node" (nRF repo,
+ * applications/ble_heartbeat). Self-contained so it can be dropped into
+ * web_app: call lr_ble_start() once, then poll lr_ble_get().
+ *
+ * GATT (keep in sync with living_room_svc.h on the nRF side):
+ *   service    a7c10001-1b2c-4d3e-8f90-6c6976696e67
+ *   heartbeat  a7c10002-...  uint32 LE counter, notify every 5 s
+ *   light_lux  a7c10003-...  uint32 LE milli-lux, notify
+ * Link is encrypted (LESC Just Works) before subscribing.
+ */
+#ifndef LIVING_ROOM_BLE_H_
+#define LIVING_ROOM_BLE_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define LR_UUID_BASE(n) BT_UUID_128_ENCODE(0xa7c10000 | (n), 0x1b2c, 0x4d3e, 0x8f90, 0x6c6976696e67)
+#define LR_NODE_NAME "living-room-node"
+
+struct lr_status {
+	bool connected;       /* encrypted link + subscribed */
+	bool have_data;       /* at least one heartbeat received since boot */
+	uint32_t heartbeat;   /* last counter value */
+	uint32_t milli_lux;   /* last lux value (milli-lux) */
+	int64_t last_rx_ms;   /* k_uptime_get() of the last notification */
+};
+
+int lr_ble_start(void);
+void lr_ble_get(struct lr_status *out);
+
+#endif

@@ -70,6 +70,13 @@ struct wifi_json {
 	char mac[18];
 };
 
+struct lr_json {
+	bool online;
+	double lux;
+	uint32_t heartbeat;
+	uint32_t age_s;
+};
+
 struct scan_json {
 	bool running;
 	uint32_t progress;
@@ -92,6 +99,7 @@ struct status_json {
 	struct env_json env;
 	struct wifi_json wifi;
 	struct scan_json scan;
+	struct lr_json living_room;
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -118,6 +126,13 @@ static const struct json_obj_descr wifi_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct wifi_json, mac, JSON_TOK_STRING_BUF),
 };
 
+static const struct json_obj_descr lr_descr[] = {
+	JSON_OBJ_DESCR_PRIM(struct lr_json, online, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, lux, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, heartbeat, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, age_s, JSON_TOK_UINT),
+};
+
 static const struct json_obj_descr scan_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct scan_json, running, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct scan_json, progress, JSON_TOK_UINT),
@@ -140,6 +155,7 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_OBJECT(struct status_json, env, env_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, wifi, wifi_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, scan, scan_descr),
+	JSON_OBJ_DESCR_OBJECT(struct status_json, living_room, lr_descr),
 };
 
 /* --- /api/devices --- */
@@ -171,7 +187,7 @@ static const struct json_obj_descr devices_descr[] = {
  */
 static struct status_json status;
 static struct devices_json devices;
-static char status_buf[1024];
+static char status_buf[1280];
 static char devices_buf[CONFIG_APP_MAX_DEVICES * 160 + 64];
 
 static void fill_status(void)
@@ -210,6 +226,13 @@ static void fill_status(void)
 		scd40_status(status.env.co2_cal, sizeof(status.env.co2_cal), &hpa);
 		status.env.co2_pressure_hpa = hpa;
 	}
+
+	status.living_room = (struct lr_json){
+		.online = r.lr_online,
+		.lux = r.lr_online ? r.lux : 0,
+		.heartbeat = r.lr_heartbeat,
+		.age_s = r.lr_age_s,
+	};
 
 	status.wifi.online = wifi_is_online();
 	if (iface != NULL) {

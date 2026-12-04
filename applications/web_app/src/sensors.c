@@ -10,6 +10,7 @@
 #include <zephyr/drivers/sensor.h>
 
 #include "app.h"
+#include "living_room_ble.h"
 
 static const struct device *const die_temp = DEVICE_DT_GET(DT_ALIAS(die_temp0));
 
@@ -70,6 +71,15 @@ void sensors_sample(void)
 
 	r.env_state = bme688_read(&r);
 	r.co2_state = scd40_read(&r);
+	{
+		struct lr_status lr;
+
+		lr_ble_get(&lr);
+		r.lr_age_s = lr.have_data ? (uint32_t)((k_uptime_get() - lr.last_rx_ms) / 1000) : 0;
+		r.lr_online = lr.connected && lr.have_data && r.lr_age_s < 30;
+		r.lr_heartbeat = lr.heartbeat;
+		r.lux = lr.milli_lux / 1000.0;
+	}
 
 	k_mutex_lock(&lock, K_FOREVER);
 	latest = r;

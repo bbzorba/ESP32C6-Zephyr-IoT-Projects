@@ -37,6 +37,8 @@ DK supply: VDD must be 3.3 V for the TSL2591 (board default 1.8 V). Set without
 a GUI with `nrfutil device x-execute-batch` (board-controller SMP group 64),
 writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
 Never write `[255,false]` alone: it disconnects the on-board debugger.
+Wire the TSL2591 VIN to a plain VDD header pin (VDD:IO gives it no power; 3Vo is
+an output). The boot log scans I2C22 and should show `answers at 0x29`.
 
 ## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
 

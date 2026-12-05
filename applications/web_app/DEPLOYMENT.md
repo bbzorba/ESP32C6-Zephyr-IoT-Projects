@@ -46,6 +46,26 @@ The J-Link is attached to Windows, so the `-win` targets call the Windows tools.
 | Serial log (COM24) | `make monitor-win` |
 | BLE test from PC | `make ble-test` |
 | Debug | `make debug APP=ble_heartbeat` |
+| OTA over BLE (PC) | bump `applications/ble_heartbeat/VERSION`, `make build APP=ble_heartbeat`, `make ota-win APP=ble_heartbeat` |
+| OTA check / pairing | `make ota-win APP=ble_heartbeat OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
+
+Firmware updates (details: nRF repo README, "Firmware updates over BLE"):
+MCUboot (sysbuild, swap using move, ED25519) + mcumgr SMP over BLE (image + os
+groups). `make flash-win` now erases 0x0-0x174000 (bonds kept) and writes MCUboot + the signed app.
+Signing key `/root/.secrets/nrf-node/node-signing-key.pem` (600; its own key,
+not the hub's), backup in the nRF repo's git-ignored `applications/ble_heartbeat/keys/`;
+override with `SIGN_KEY=` in the git-ignored `local.mk`.
+The SMP characteristic needs an authenticated link: pair with LESC passkey
+entry, passkey in the git-ignored `applications/ble_heartbeat/passkey.conf`
+(template `passkey.conf.example`). The hub's sensor characteristics are
+unchanged (encrypted, Just Works), and the node accepts 2 connections, so the
+hub stays connected during an update. A new image confirms itself once BLE is up;
+otherwise (120 s trial timer, 30 s watchdog) it resets and MCUboot rolls back.
+Phone: *nRF Connect Device Manager* -> `living-room-node` -> Image -> Firmware
+Upgrade with `build/ble_heartbeat/zephyr/zephyr.signed.bin`, mode "Test and
+confirm", enter the passkey when asked.
+Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`
+(backups in `.claude-notes/backup-nrf54l15-*`).
 
 DK supply: VDD must be 3.3 V for the TSL2591 (board default 1.8 V). Set without
 a GUI with `nrfutil device x-execute-batch` (board-controller SMP group 64),

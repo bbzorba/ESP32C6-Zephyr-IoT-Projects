@@ -107,8 +107,14 @@ setup: $(DEPS_MARKER)
 	$(WEST) blobs fetch hal_espressif
 	$(PYTHON_CMD) -c "from pathlib import Path; Path('$(DEPS_MARKER)').touch()"
 
+# Signing key: kept off NTFS and out of git. Override with SIGN_KEY=... or in
+# the git-ignored local.mk. Falls back to <app>/keys/ if the default is absent.
+-include local.mk
+SIGN_KEY ?= $(firstword $(wildcard /root/.secrets/esp32-hub/hub-signing-key.pem $(COMPILE_DIR)/keys/hub-signing-key.pem))
+SYSBUILD_ON := $(wildcard $(COMPILE_DIR)/sysbuild.conf)
+
 build: $(DEPS_MARKER)
-	$(WEST) build -b $(BOARD) $(COMPILE_DIR) -d $(BUILD_DIR) --pristine=auto $(SYSBUILD)
+	$(WEST) build -b $(BOARD) $(COMPILE_DIR) -d $(BUILD_DIR) --pristine=auto $(SYSBUILD) $(if $(and $(SYSBUILD_ON),$(SIGN_KEY)),-- -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=\"$(SIGN_KEY)\")
 
 flash:
 	$(WEST) flash -d $(BUILD_DIR) $(if $(PORT),--esp-device $(PORT),)
@@ -125,7 +131,6 @@ ota:
 # and copies it to 0x0 (src/bl_update.c).
 BL_BIN    := $(BUILD_DIR)/mcuboot/zephyr/zephyr.bin
 BL_STAGED := $(BUILD_DIR)/mcuboot/zephyr/zephyr.staged.bin
-SIGN_KEY  := $(COMPILE_DIR)/keys/hub-signing-key.pem
 ota-bootloader:
 	$(dir $(PYTHON))imgtool sign --key $(SIGN_KEY) --header-size 0x20 --pad-header \
 		--align 4 --slot-size 0x1C0000 --version 0.0.0 $(BL_BIN) $(BL_STAGED)

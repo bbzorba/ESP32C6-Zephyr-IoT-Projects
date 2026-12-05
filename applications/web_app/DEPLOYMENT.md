@@ -2,7 +2,8 @@
 
 All commands run in WSL from the repo root. Secrets (Wi-Fi password, API
 token, MQTT credentials) live in git-ignored `wifi.conf`; the signing key in
-git-ignored `keys/`. System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
+`/root/.secrets/esp32-hub/hub-signing-key.pem` (ext4, mode 600; the Makefile
+uses it by default, override with `SIGN_KEY=` or git-ignored `local.mk`). System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).
 
 ## Home Hub (ESP32-C6) — `ESP32C6-Zephyr-IoT-Projects`
 

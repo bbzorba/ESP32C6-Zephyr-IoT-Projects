@@ -21,7 +21,17 @@ uses it by default, override with `SIGN_KEY=` or git-ignored `local.mk`). System
 Bump `applications/web_app/VERSION` before an OTA. MQTT uses TLS on 8883
 (`CONFIG_APP_MQTT_TLS`, CA in `certs/`); changing the broker means changing the
 CA. RAM is ~99.9 % used (TLS buffers): trim before adding big buffers.
-`/api/status` shows `mqtt_err` (last connect result) and `mqtt_ok_at`. Rollback images are kept in
+`/api/status` shows `mqtt_err` (last connect result) and `mqtt_ok_at`.
+
+OTA needs the API token (since 1.3.10): mcumgr (UDP 1337) refuses every
+command (access denied) unless the OTA window is open. `make ota` opens it
+itself with `POST /api/ota/open` + `X-Hub-Token`, token read from `wifi.conf`
+(`HUB_CONF=` to override). The window lasts 5 min (`CONFIG_APP_OTA_WINDOW_S`)
+and every accepted mcumgr command extends it. Manual smpmgr use: first
+`curl -X POST -H "X-Hub-Token: …" http://<hub>/api/ota/open`.
+Escape hatch: the window is also open for 5 min after every boot, so if the
+API or token is broken, power-cycle the hub and run `make ota` within 5 min.
+Rollback images are kept in
 `/mnt/f/dev/.claude-notes/rollback-web_app-*.signed.bin`.
 
 ## Living-room node (nRF54L15 DK) — `nRF54L15-Zephyr-BLE-Projects`

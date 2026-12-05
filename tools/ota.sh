@@ -7,6 +7,10 @@
 # Bootloader: upload the signed MCUboot to slot 1 (not marked), reset so the
 # confirmed firmware installs it at 0x0, then reset once more to prove the
 # hub still boots through it.
+# mcumgr only answers while the hub's OTA window is open: every mcumgr call
+# first opens it with POST /api/ota/open and the API token, read from
+# applications/web_app/wifi.conf (or $HUB_CONF). Within 5 minutes after a
+# boot it is open anyway (escape hatch: power-cycle the hub).
 SMPMGR=$1
 IMGTOOL=$2
 IP=$3
@@ -15,8 +19,20 @@ MODE=${5:-app}
 # Long enough to cover the hub's Wi-Fi watchdog (reboot after 5 min offline)
 WAIT_S=${OTA_WAIT_S:-360}
 
+CONF=${HUB_CONF:-$(dirname "$0")/../applications/web_app/wifi.conf}
+TOKEN=$(sed -n 's/^CONFIG_APP_API_TOKEN="\(.*\)"$/\1/p' "$CONF" 2>/dev/null)
+[ -n "$TOKEN" ] ||
+    echo "ota: no CONFIG_APP_API_TOKEN in $CONF; mcumgr works only within 5 min after a hub boot" >&2
+
+# Opens the OTA window. The token goes through stdin, never on a command line.
+open_window() {
+    [ -n "$TOKEN" ] || return 0
+    printf 'X-Hub-Token: %s\n' "$TOKEN" |
+        curl -s -o /dev/null --max-time 5 -X POST -H @- "http://$IP/api/ota/open" || true
+}
+
 # smpmgr dumps every timed-out packet in hex; report failures ourselves
-smp() { "$SMPMGR" --ip "$IP" --timeout 10 --loglevel CRITICAL "$@"; }
+smp() { open_window; "$SMPMGR" --ip "$IP" --timeout 10 --loglevel CRITICAL "$@"; }
 
 # Image slots, one "slot=N,...,confirmed=..,active=.." line each
 slots() {
@@ -40,8 +56,9 @@ wait_for() {
 }
 
 # UDP has no connection ("Connecting... OK" means nothing), so an echo is
-# the only way to know the hub is listening
-hub_up() { smp os echo ping >/dev/null 2>&1; }
+# the only way to know the hub is listening. smpmgr exits 0 on error replies
+# (e.g. access denied: OTA window closed), so check the echoed text.
+hub_up() { smp os echo ping 2>/dev/null | grep -q "r='ping'"; }
 
 fail() {
     for line in "$@"; do echo "ota: $line" >&2; done
@@ -51,7 +68,8 @@ fail() {
 wait_hub() {
     wait_for hub_up ||
         fail "no mcumgr answer from $IP (UDP 1337) for $WAIT_S s." \
-             "is the hub on Wi-Fi? Check http://$IP/ or its serial log."
+             "is the hub on Wi-Fi, is the API token right (OTA window)?" \
+             "Check http://$IP/, or power-cycle the hub and retry within 5 min."
 }
 
 reset_hub() {
@@ -71,7 +89,8 @@ if [ "$MODE" = bootloader ]; then
 fi
 
 echo "ota: uploading $IMAGE"
-smp image upload "$IMAGE" || fail "upload failed (hub stopped answering?)"
+smp image upload "$IMAGE" ||
+    fail "upload failed (hub stopped answering, or OTA window closed: check the token)"
 
 if [ "$MODE" = bootloader ]; then
     echo "ota: restarting the hub; it installs the bootloader once online"

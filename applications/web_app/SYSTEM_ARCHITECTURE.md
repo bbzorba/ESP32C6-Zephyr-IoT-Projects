@@ -23,7 +23,7 @@ flowchart LR
         NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux + moisture" --> HUB
         IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token" --> HUB
         LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
-        PC["Dev PC (WSL)"] -- "mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
+        PC["Dev PC (WSL)"] -- "POST /api/ota/open + token,<br/>then mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
         PC -- "J-Link USB" --> NRF
     end
     HUB -- "MQTT over TLS :8883<br/>state / history / status" --> BRK[("broker.hivemq.com")]
@@ -60,6 +60,9 @@ flowchart TD
 Token header on all `/api/*` (fail closed, lockout after 5 failures); BLE link
 encrypted (LESC); signed images only (MCUboot ECDSA P-256) with rollback;
 MQTT over TLS 1.2 (CA pinned: Amazon Root CA 1, host name checked);
-website CSP + SRI + payload validation. Open items: the broker is public
-(anyone can read/publish the topics), mcumgr UDP has no authentication. Details:
+website CSP + SRI + payload validation; mcumgr (OTA, UDP 1337) only answers
+inside an OTA window opened by token-authenticated `POST /api/ota/open` (5 min,
+extended by each command) or within 5 min after boot (escape hatch). Open
+items: the broker is public (anyone can read/publish the topics); mcumgr itself
+is unencrypted and open to the LAN inside a window. Details:
 `/mnt/f/dev/.claude-notes/hub-security-report.md`.

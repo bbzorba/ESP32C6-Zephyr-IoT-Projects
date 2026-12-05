@@ -37,6 +37,11 @@ application keeps running between operations.
 
 ## 2. Application update (`make ota`)
 
+mcumgr answers only while the OTA window is open (since 1.3.10, `src/ota.c`):
+`make ota` opens it with `POST /api/ota/open` and the API token from
+`wifi.conf`; it is also open for 5 min after every boot (power-cycle the hub
+if the API is unreachable). Otherwise every command gets "access denied".
+
 MCUboot runs in **swap using move** mode, so the old and the new image are
 both kept.
 

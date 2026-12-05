@@ -98,6 +98,8 @@ const char *ota_version(void);
 bool ota_confirmed(void);
 /* Why the chip last reset: "power-on", "brownout", "software", "panic", ... */
 const char *ota_reset_cause(void);
+/* Opens the mcumgr (UDP 1337) window for CONFIG_APP_OTA_WINDOW_S seconds */
+void ota_window_open(void);
 
 /* --- bl_update.c: bootloader self-update from slot 1 --- */
 /* Installs a signed bootloader staged in slot 1, if there is one. */

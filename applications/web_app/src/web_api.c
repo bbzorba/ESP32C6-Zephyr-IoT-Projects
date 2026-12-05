@@ -10,6 +10,7 @@
  *   POST /api/node     sensor report from a client node (nodes.c)
  *   GET  /api/nodes    latest report of every node
  *   POST /api/co2/calibrate  SCD40 forced recalibration, body: reference ppm
+ *   POST /api/ota/open opens the mcumgr (OTA, UDP 1337) window (ota.c)
  */
 
 #include <stdio.h>
@@ -476,6 +477,23 @@ static int scan_handler(struct http_client_ctx *client, enum http_data_status st
 	return 0;
 }
 
+static int ota_open_handler(struct http_client_ctx *client, enum http_data_status status_,
+			    const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			    void *user_data)
+{
+	auth_note(client, req);
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
+		ota_window_open();
+		json_response(rsp, "{\"open\":true,\"seconds\":"
+			      STRINGIFY(CONFIG_APP_OTA_WINDOW_S) "}", 0);
+	}
+	return 0;
+}
+
 static int node_post_handler(struct http_client_ctx *client, enum http_data_status status_,
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
@@ -622,6 +640,14 @@ static struct http_resource_detail_dynamic scan_detail = {
 	.cb = scan_handler,
 };
 
+static struct http_resource_detail_dynamic ota_open_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = ota_open_handler,
+};
+
 static uint16_t http_port = CONFIG_APP_HTTP_PORT;
 
 HTTP_SERVICE_DEFINE(hub_http_service, NULL, &http_port, CONFIG_HTTP_SERVER_MAX_CLIENTS, 10,
@@ -634,3 +660,4 @@ HTTP_RESOURCE_DEFINE(scan_res, hub_http_service, "/api/scan", &scan_detail);
 HTTP_RESOURCE_DEFINE(node_res, hub_http_service, "/api/node", &node_post_detail);
 HTTP_RESOURCE_DEFINE(nodes_res, hub_http_service, "/api/nodes", &nodes_get_detail);
 HTTP_RESOURCE_DEFINE(co2_cal_res, hub_http_service, "/api/co2/calibrate", &co2_cal_detail);
+HTTP_RESOURCE_DEFINE(ota_open_res, hub_http_service, "/api/ota/open", &ota_open_detail);

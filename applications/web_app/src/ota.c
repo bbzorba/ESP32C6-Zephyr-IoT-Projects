@@ -12,12 +12,21 @@
  *
  * A confirmed firmware then installs a bootloader staged in slot 1, if
  * there is one (bl_update.c).
+ *
+ * mcumgr itself has no authentication, so every command is refused
+ * (MGMT_ERR_EACCESSDENIED) unless the OTA window is open: for
+ * CONFIG_APP_OTA_WINDOW_S after POST /api/ota/open (X-Hub-Token) or after
+ * boot, extended by each accepted command. The boot window is the escape
+ * hatch: a power cycle always allows an update, even with a broken API.
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/dfu/mcuboot.h>
 #include <zephyr/drivers/hwinfo.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/mgmt/mcumgr/mgmt/mgmt_defines.h>
+#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
 #include <app_version.h>
 
 #include "app.h"
@@ -50,6 +59,58 @@ void ota_online(void)
 {
 	k_work_submit(&confirm_work);
 }
+
+/* Uptime (s) until which mcumgr commands are accepted; starts as the boot
+ * window. Seconds fit an atomic_t, so the HTTP and mcumgr threads need no lock.
+ */
+static atomic_t window_until_s = ATOMIC_INIT(CONFIG_APP_OTA_WINDOW_S);
+static atomic_t denied_log_s = ATOMIC_INIT(-60);
+
+void ota_window_open(void)
+{
+	atomic_set(&window_until_s, (atomic_val_t)k_uptime_seconds() + CONFIG_APP_OTA_WINDOW_S);
+	LOG_INF("OTA window open for %d s", CONFIG_APP_OTA_WINDOW_S);
+}
+
+static enum mgmt_cb_return smp_gate(uint32_t event, enum mgmt_cb_return prev_status,
+				    int32_t *rc, uint16_t *group, bool *abort_more, void *data,
+				    size_t data_size)
+{
+	atomic_val_t now = (atomic_val_t)k_uptime_seconds();
+
+	ARG_UNUSED(event);
+	ARG_UNUSED(prev_status);
+	ARG_UNUSED(group);
+	ARG_UNUSED(data);
+	ARG_UNUSED(data_size);
+
+	if (now < atomic_get(&window_until_s)) {
+		/* Keeps a long upload going */
+		atomic_set(&window_until_s, now + CONFIG_APP_OTA_WINDOW_S);
+		return MGMT_CB_OK;
+	}
+	if (now - atomic_get(&denied_log_s) >= 60) {
+		atomic_set(&denied_log_s, now);
+		LOG_WRN("mcumgr command refused: OTA window closed");
+	}
+	*rc = MGMT_ERR_EACCESSDENIED;
+	*abort_more = true;
+	return MGMT_CB_ERROR_RC;
+}
+
+static struct mgmt_callback smp_gate_cb = {
+	.callback = smp_gate,
+	.event_id = MGMT_EVT_OP_CMD_RECV,
+};
+
+static int smp_gate_init(void)
+{
+	mgmt_callback_register(&smp_gate_cb);
+	return 0;
+}
+
+/* Before the UDP transport can receive anything (it waits for an address) */
+SYS_INIT(smp_gate_init, APPLICATION, 0);
 
 static const char *reset_cause = "unknown";
 

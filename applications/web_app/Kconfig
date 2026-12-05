@@ -82,6 +82,17 @@ config APP_SNTP_SERVER
 	  Unix time for the "ts" field of the MQTT state message
 	  (src/wallclock.c). Synced after Wi-Fi comes up, then every 6 hours.
 
+config APP_OTA_WINDOW_S
+	int "mcumgr (OTA, UDP 1337) window in seconds"
+	default 300
+	range 60 3600
+	help
+	  mcumgr commands are refused (access denied) unless an OTA window is
+	  open. POST /api/ota/open (X-Hub-Token) opens it; every accepted
+	  mcumgr command extends it. It is also open for this long after every
+	  boot, so a reboot (power cycle) always allows an update even if the
+	  HTTP API were broken.
+
 endmenu
 
 source "Kconfig.zephyr"

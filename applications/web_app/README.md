@@ -136,6 +136,7 @@ purple = LAN scan running.
 |---|---|---|
 | GET | `/` | dashboard |
 | POST | `/api/co2/calibrate` | SCD40 forced recalibration, body: reference ppm (default 420) |
+| POST | `/api/ota/open` | Opens the mcumgr (OTA) window for 5 min, answers `{"open":true,"seconds":300}` |
 | GET | `/api/status` | firmware, BME688, SCD40 CO₂, chip temperature, CPU load, Wi-Fi, scan state |
 | GET | `/api/devices` | LAN devices: name, IP, MAC, online, first/last seen |
 | POST | `/api/scan` | starts a scan now (`{"started":false}` if one is running) |
@@ -174,7 +175,9 @@ same value is in `/api/status` as `reset`.
 {"ts":1764424800,"hub":{...},"env":{...},"nodes":{...}}
 ```
 
-**mcumgr**: UDP 1337, groups OS and image (no authentication; LAN only).
+**mcumgr**: UDP 1337, groups OS and image. Commands are refused unless the
+OTA window is open: `POST /api/ota/open` (token) or the first 5 min after boot;
+each accepted command extends it by 5 min (`src/ota.c`).
 
 ## 7. Source files
 

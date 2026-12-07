@@ -90,6 +90,10 @@ has no analog input), GND on GND. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in
 ## Verify after a deployment
 
 1. `GET /api/status` with `X-Hub-Token`: `fw` is the new version, `fw_confirmed` is true.
-2. Values change every 10 s; `living_room.online` is true.
-3. The MQTT `bbzorba/home-hub/v1/state` topic arrives every ~10 s.
+2. `/api/status` values change every 10 s (sampler tick); `living_room.online` is
+   true (it turns false only after 90 s without node data, `CONFIG_APP_NODE_OFFLINE_S`).
+3. The MQTT `bbzorba/home-hub/v1/state` topic arrives every ~60 s
+   (`CONFIG_APP_MQTT_STATE_INTERVAL_S`; `mqtt_ok_at` in `/api/status` advances
+   by ~60), `mqtt_err` is 0. The live page shows the hub offline only after 90 s
+   without a message.
 4. The live page shows fresh data with no console errors.

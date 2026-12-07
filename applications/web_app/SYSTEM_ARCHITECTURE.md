@@ -27,7 +27,7 @@ flowchart LR
         PC -- "J-Link USB<br/>BLE SMP OTA (passkey-paired, Windows)" --> NRF
         PHONE["Phone<br/>nRF Connect Device Manager"] -- "BLE SMP OTA<br/>(passkey-paired)" --> NRF
     end
-    HUB -- "MQTT over TLS :8883<br/>state / history / status" --> BRK[("broker.hivemq.com")]
+    HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
     BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Hub · 24 h charts"]
 ```
 
@@ -37,10 +37,10 @@ flowchart LR
 flowchart TD
     T([Sampler tick, every 10 s]) --> W[Feed watchdog]
     W --> S[Read BME688 / SCD40 / die temp]
-    S --> L[Take latest living-room BLE data<br/>online if heartbeat < 30 s old]
+    S --> L[Take latest living-room BLE data<br/>online if data < 90 s old]
     L --> H[Add to 5-min history bucket]
     H --> M{Wi-Fi + MQTT up?}
-    M -- yes --> P[Publish state JSON<br/>+ history when a bucket closes]
+    M -- yes --> P[Publish state JSON if 60 s since the last<br/>+ history when a bucket closes]
     M -- no --> R[Reconnect later; reboot if stalled 15 min]
     P --> Q{LAN scan due?}
     R --> Q
@@ -55,6 +55,19 @@ flowchart TD
         N2 -- no --> N4[401 + failed-auth count / lockout]
     end
 ```
+
+## Intervals and offline rule (fw 1.3.11)
+
+| What | Value | Where |
+|---|---|---|
+| Hub sampler tick (sensors, 5-min history averages, watchdog, LAN scan schedule) | 10 s | `SAMPLE_PERIOD_S` (app.h) |
+| MQTT `state` publish | 60 s (first tick after a reconnect: at once) | `CONFIG_APP_MQTT_STATE_INTERVAL_S` |
+| MQTT `status` "online" repeat / keepalive / last will | 60 s / 60 s / broker fires "offline" after ~90 s | `ONLINE_EVERY_S`, `CONFIG_MQTT_KEEPALIVE` |
+| Node offline (living_room.online, `/api/nodes` online) | after 90 s without data; a BLE link silent 90 s is dropped and re-scanned | `CONFIG_APP_NODE_OFFLINE_S` |
+| Live page: hub offline / living-room stale | after 90 s without a state message | `OFFLINE_S` in my_website `static/live.js` |
+| Reboot if online but no state published | 15 min | `MQTT_STALL_S` (main.c) |
+
+The hub stays awake (mains-powered): HTTP API, BLE central and Wi-Fi stay responsive.
 
 ## Security (summary)
 

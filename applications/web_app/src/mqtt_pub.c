@@ -3,7 +3,8 @@
  * https://bbzorba.github.io/live (the page subscribes over WebSocket).
  *
  * Topics (all retained, so a new visitor gets the latest at once):
- *   <prefix>/state   JSON with hub, BME688 and node readings, every 10 s;
+ *   <prefix>/state   JSON with hub, BME688 and node readings, every
+ *                    CONFIG_APP_MQTT_STATE_INTERVAL_S (60 s);
  *                    "ts" is the sample time in Unix seconds (UTC), sent
  *                    once the clock is synced over SNTP (wallclock.c)
  *   <prefix>/history the last 24 h as 5-minute averages (history.c), after
@@ -17,8 +18,9 @@
  * and the Wi-Fi name stay on the hub's local page. The default broker is
  * public: anyone who knows the topic can read it, and could publish too.
  *
- * Publishing is triggered by the sampler tick in main.c, so it happens in
- * the same wake-up as the sensor reads.
+ * Publishing is triggered by the sampler tick in main.c (every 10 s), so it
+ * happens in the same wake-up as the sensor reads; the state goes out on
+ * the first tick at least CONFIG_APP_MQTT_STATE_INTERVAL_S after the last.
  */
 
 #include <stdio.h>
@@ -95,6 +97,8 @@ static bool restore_pending;    /* subscribed to our own history, waiting for it
 static bool unsubscribe_due;
 static uint32_t online_sent_at;
 static atomic_t last_ok_s;      /* uptime of the last good state publish, 0 = none */
+static int64_t state_sent_ms;   /* k_uptime_get() of the last state publish */
+static bool state_sent;         /* false = publish on the next tick */
 
 static struct mqtt_topic history_topic = {
 	.topic = { .utf8 = (uint8_t *)TOPIC_HISTORY, .size = sizeof(TOPIC_HISTORY) - 1 },
@@ -384,6 +388,15 @@ static int publish_state(void)
 	return publish(TOPIC_STATE, payload, len);
 }
 
+/* Half a tick of slack so timer jitter can't push a publish to the next tick */
+#define SLACK_MS (SAMPLE_PERIOD_S * 500)
+
+static bool state_due(void)
+{
+	return !state_sent ||
+	       k_uptime_get() - state_sent_ms >= CONFIG_APP_MQTT_STATE_INTERVAL_S * 1000LL - SLACK_MS;
+}
+
 static void mqtt_thread(void *p1, void *p2, void *p3)
 {
 	ARG_UNUSED(p1);
@@ -402,16 +415,20 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 				k_sleep(RETRY_AFTER);
 				continue;
 			}
+			state_sent = false;
 		} else {
 			int left = mqtt_keepalive_time_left(&client);
 
 			ret = k_sem_take(&publish_sem, K_MSEC(MAX(left, 0)));
-			if (ret == 0) {
+			if (ret == 0 && state_due()) {
 				ret = publish_state();
 				if (ret == 0) {
 					atomic_set(&last_ok_s, k_uptime_seconds());
+					state_sent_ms = k_uptime_get();
+					state_sent = true;
 				}
-				if (ret == 0 && k_uptime_seconds() - online_sent_at >= ONLINE_EVERY_S) {
+				if (ret == 0 && (k_uptime_get() - online_sent_at * 1000LL + SLACK_MS) >=
+							ONLINE_EVERY_S * 1000LL) {
 					ret = publish(TOPIC_STATUS, "online", 6);
 					online_sent_at = k_uptime_seconds();
 				}

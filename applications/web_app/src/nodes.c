@@ -6,7 +6,7 @@
  *    "sensors":[{"name":"CPU temperature","value":46.0,"unit":"°C"}, ...]}
  *
  * The hub keeps the latest report per node id. A node counts as online
- * while its last report is younger than ONLINE_WINDOW_S.
+ * while its last report is at most CONFIG_APP_NODE_OFFLINE_S (90 s) old.
  */
 
 #include <string.h>
@@ -20,8 +20,6 @@ LOG_MODULE_REGISTER(nodes, LOG_LEVEL_INF);
 
 #define MAX_NODES        4
 #define MAX_SENSORS      16
-/* Three missed reports */
-#define ONLINE_WINDOW_S  30
 
 struct node_sensor {
 	char name[24];
@@ -126,7 +124,7 @@ int nodes_encode(char *buf, size_t len)
 	k_mutex_lock(&lock, K_FOREVER);
 	table.now = k_uptime_seconds();
 	for (size_t i = 0; i < table.nodes_len; i++) {
-		table.nodes[i].online = table.now - table.nodes[i].last <= ONLINE_WINDOW_S;
+		table.nodes[i].online = table.now - table.nodes[i].last <= CONFIG_APP_NODE_OFFLINE_S;
 	}
 	ret = json_obj_encode_buf(nodes_descr, ARRAY_SIZE(nodes_descr), &table, buf, len);
 	k_mutex_unlock(&lock);

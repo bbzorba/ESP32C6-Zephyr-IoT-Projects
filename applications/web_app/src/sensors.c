@@ -77,7 +77,7 @@ void sensors_sample(void)
 
 		lr_ble_get(&lr);
 		r.lr_age_s = lr.have_data ? (uint32_t)((k_uptime_get() - lr.last_rx_ms) / 1000) : 0;
-		r.lr_online = lr.connected && lr.have_data && r.lr_age_s < 30;
+		r.lr_online = lr.connected && lr.have_data && r.lr_age_s < CONFIG_APP_NODE_OFFLINE_S;
 		r.lr_heartbeat = lr.heartbeat;
 		r.lux = lr.milli_lux / 1000.0;
 		r.lr_moist_n = MIN(lr.moist_n, sizeof(r.lr_moist));

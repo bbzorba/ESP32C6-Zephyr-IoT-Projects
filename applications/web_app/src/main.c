@@ -5,7 +5,8 @@
  * of the devices on the LAN. Runs 24/7.
  *
  * All periodic work hangs off one timer, so the CPU wakes once per tick:
- * every 10 s the hub and BME688 readings are taken together, and every
+ * every 10 s the hub and BME688 readings are taken together (MQTT state
+ * goes out every CONFIG_APP_MQTT_STATE_INTERVAL_S, 60 s), and every
  * 60th tick (10 min) a LAN scan is started in the same wake-up. The same
  * tick starts the SNTP clock sync when one is due (wallclock.c).
  */

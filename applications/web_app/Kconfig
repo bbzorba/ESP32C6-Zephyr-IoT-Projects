@@ -57,6 +57,26 @@ config APP_MQTT_TOPIC_PREFIX
 	help
 	  Must match the topic in the website's live page.
 
+config APP_MQTT_STATE_INTERVAL_S
+	int "MQTT state publish interval (seconds)"
+	default 60
+	range 10 3600
+	help
+	  How often <prefix>/state is published. Sensors are still read on
+	  every 10 s sampler tick (history averages, local page); only the
+	  MQTT message is sent less often. The first state after a (re)connect
+	  goes out on the next tick.
+
+config APP_NODE_OFFLINE_S
+	int "Seconds without data before a node counts as offline"
+	default 90
+	range 30 3600
+	help
+	  Applies to the BLE living-room node (living_room.online; a link
+	  silent this long is also dropped and scanning restarts) and to the
+	  HTTP client nodes (/api/nodes "online"). The local page and the MQTT
+	  state both use these flags.
+
 config APP_SCD40_PRESSURE_HPA
 	int "Air pressure for the SCD40 CO2 compensation without a BME688 (hPa)"
 	default 963

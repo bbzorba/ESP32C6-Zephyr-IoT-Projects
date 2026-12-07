@@ -212,7 +212,7 @@ client node reports and HTTP requests are event-driven.
 | Hang (sampler stops) | hardware watchdog not fed for 60 s | chip reset; `reset` reads `watchdog` |
 | MQTT stuck while Wi-Fi is up | no state published for 15 min | reboot |
 | Replugged within 90 s | old connection's will `offline` arrives after the new `online` | `online` repeated every minute |
-| Client node silent | no report for 30 s | shown offline |
+| Client node silent | no report for 90 s (`CONFIG_APP_NODE_OFFLINE_S`) | shown offline |
 | Corrupt or foreign bootloader image | SHA-256 / ECDSA check | rejected, 0x0 untouched |
 
 ## 8. Crucial points

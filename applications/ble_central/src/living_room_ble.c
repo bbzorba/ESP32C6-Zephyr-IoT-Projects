@@ -20,7 +20,12 @@
 
 LOG_MODULE_REGISTER(lr_ble, LOG_LEVEL_INF);
 
+#if defined(CONFIG_APP_NODE_OFFLINE_S)
+/* web_app: same rule as living_room.online (Kconfig, default 90 s) */
+#define LR_STALE_MS   (CONFIG_APP_NODE_OFFLINE_S * 1000)
+#else
 #define LR_STALE_MS   20000 /* heartbeat is every 5 s */
+#endif
 #define LR_CHECK_TICK K_SECONDS(5)
 
 static struct bt_uuid_128 svc_uuid = BT_UUID_INIT_128(LR_UUID_BASE(1));
@@ -332,7 +337,7 @@ static void check_fn(struct k_work *w)
 
 	k_spin_unlock(&lock, k);
 	if (stale && conn) {
-		LOG_WRN("No data for %d s, dropping link", LR_STALE_MS / 1000);
+		LOG_WRN("No data for %d s, dropping link", (int)(LR_STALE_MS / 1000));
 		bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
 	if (!conn) {

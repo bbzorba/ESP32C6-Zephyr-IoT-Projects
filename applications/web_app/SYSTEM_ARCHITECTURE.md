@@ -9,7 +9,7 @@ Brief overview of the whole home sensing system. Hub firmware internals:
 | Node | Hardware | Role | Sensors | Link to hub | Repo |
 |---|---|---|---|---|---|
 | Home Hub | ESP32-C6 DevKitC, Zephyr + MCUboot | Collects, serves, publishes | BME688, SCD40 (Bedroom, I2C0 GPIO6/7), die temp | — | ESP32C6-Zephyr-IoT-Projects `applications/web_app` |
-| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); HW390 soil moisture (power P2.01, AOUT P1.14/AIN7) | BLE, LESC encrypted; heartbeat, lux, moisture every 5 s. OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/ble_heartbeat` |
+| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); HW390 soil moisture (power P2.01, AOUT P1.13/AIN6) | BLE, LESC encrypted; heartbeat, lux, moisture every 5 s. OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/ble_heartbeat` |
 | i.MX node | NXP FRDM i.MX 8M Plus, Linux | Reports board metrics | CPU temp, system | HTTP POST `/api/node` every 10 s, `X-Hub-Token` | NXP-imx8MPlus-applications `home_hub_node` |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 

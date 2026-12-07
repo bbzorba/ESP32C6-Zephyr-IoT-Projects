@@ -73,7 +73,7 @@ writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
 Never write `[255,false]` alone: it disconnects the on-board debugger.
 Wire the TSL2591 VIN to a plain VDD header pin (VDD:IO gives it no power; 3Vo is
 an output). The boot log scans I2C22 and should show `answers at 0x29`.
-Soil moisture (HW390): VCC on P2.01 (switched), AOUT on P1.14 (AIN7; port P2
+Soil moisture (HW390): VCC on P2.01 (switched), AOUT on P1.13 (AIN6; P1.14 is LED3; port P2
 has no analog input), GND on GND. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in
 `src/moisture.h`.
 

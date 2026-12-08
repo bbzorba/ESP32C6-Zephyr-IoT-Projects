@@ -41,28 +41,28 @@ The J-Link is attached to Windows, so the `-win` targets call the Windows tools.
 | Step | Command |
 |---|---|
 | Setup | `make setup` |
-| Build | `make build APP=ble_heartbeat` |
-| Flash | `make flash-win APP=ble_heartbeat` |
+| Build | `make build APP=ble_plant_tracker` |
+| Flash | `make flash-win APP=ble_plant_tracker` |
 | Serial log (COM24) | `make monitor-win` |
 | BLE test from PC | `make ble-test` |
-| Debug | `make debug APP=ble_heartbeat` |
-| OTA over BLE (PC) | bump `applications/ble_heartbeat/VERSION`, `make build APP=ble_heartbeat`, `make ota-win APP=ble_heartbeat` |
-| OTA check / pairing | `make ota-win APP=ble_heartbeat OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
+| Debug | `make debug APP=ble_plant_tracker` |
+| OTA over BLE (PC) | bump `applications/ble_plant_tracker/VERSION`, `make build APP=ble_plant_tracker`, `make ota-win APP=ble_plant_tracker` |
+| OTA check / pairing | `make ota-win APP=ble_plant_tracker OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
 
 Firmware updates (details: nRF repo README, "Firmware updates over BLE"):
 MCUboot (sysbuild, swap using move, ED25519) + mcumgr SMP over BLE (image + os
 groups). `make flash-win` now erases 0x0-0x174000 (bonds kept) and writes MCUboot + the signed app.
 Signing key `/root/.secrets/nrf-node/node-signing-key.pem` (600; its own key,
-not the hub's), backup in the nRF repo's git-ignored `applications/ble_heartbeat/keys/`;
+not the hub's), backup in the nRF repo's git-ignored `applications/ble_plant_tracker/keys/`;
 override with `SIGN_KEY=` in the git-ignored `local.mk`.
 The SMP characteristic needs an authenticated link: pair with LESC passkey
-entry, passkey in the git-ignored `applications/ble_heartbeat/passkey.conf`
+entry, passkey in the git-ignored `applications/ble_plant_tracker/passkey.conf`
 (template `passkey.conf.example`). The hub's sensor characteristics are
 unchanged (encrypted, Just Works), and the node accepts 2 connections, so the
 hub stays connected during an update. A new image confirms itself once BLE is up;
 otherwise (120 s trial timer, 30 s watchdog) it resets and MCUboot rolls back.
 Phone: *nRF Connect Device Manager* -> `living-room-node` -> Image -> Firmware
-Upgrade with `build/ble_heartbeat/zephyr/zephyr.signed.bin`, mode "Test and
+Upgrade with `build/ble_plant_tracker/zephyr/zephyr.signed.bin`, mode "Test and
 confirm", enter the passkey when asked.
 Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`
 (backups in `.claude-notes/backup-nrf54l15-*`).
@@ -73,9 +73,12 @@ writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
 Never write `[255,false]` alone: it disconnects the on-board debugger.
 Wire the TSL2591 VIN to a plain VDD header pin (VDD:IO gives it no power; 3Vo is
 an output). The boot log scans I2C22 and should show `answers at 0x29`.
-Soil moisture (HW390): VCC on P2.01 (switched), AOUT on P1.13 (AIN6; P1.14 is LED3; port P2
-has no analog input), GND on GND. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in
-`src/moisture.h`.
+Soil moisture (6x HW390, fw 1.2.0): all VCC on DK VDD (always on), GND on GND.
+S1 AOUT P1.13 (AIN6), S6 AOUT P1.06 (AIN2; uart20 RTS/CTS removed, VCOM flow control off),
+S2-S5 AOUT on ADS1115 AIN0-3 (I2C22, ADDR to GND = 0x48, shared with the TSL2591).
+Do not use P1.07 (CTS) or P1.14 (LED3). Each AOUT has a 1 MOhm pull-down on the shield:
+no sensor / no ADS1115 = N/A (byte 255, -1 in /api/status and MQTT). The hub accepts up
+to 8 values. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in `src/moisture.h`.
 
 ## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
 

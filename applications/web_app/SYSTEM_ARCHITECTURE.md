@@ -9,7 +9,7 @@ Brief overview of the whole home sensing system. Hub firmware internals:
 | Node | Hardware | Role | Sensors | Link to hub | Repo |
 |---|---|---|---|---|---|
 | Home Hub | ESP32-C6 DevKitC, Zephyr + MCUboot | Collects, serves, publishes | BME688, SCD40 (Bedroom, I2C0 GPIO6/7), die temp | — | ESP32C6-Zephyr-IoT-Projects `applications/web_app` |
-| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); HW390 soil moisture (power P2.01, AOUT P1.13/AIN6) | BLE, LESC encrypted; heartbeat, lux, moisture every 5 s. OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/ble_heartbeat` |
+| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s (fw 1.2.0: `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/ble_plant_tracker` (branch `ble-plant-tracker`) |
 | i.MX node | NXP FRDM i.MX 8M Plus, Linux | Reports board metrics | CPU temp, system | HTTP POST `/api/node` every 10 s, `X-Hub-Token` | NXP-imx8MPlus-applications `home_hub_node` |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 
@@ -19,7 +19,7 @@ Brief overview of the whole home sensing system. Hub firmware internals:
 flowchart LR
     subgraph LAN["Home LAN"]
         BME["BME688 + SCD40<br/>(Bedroom)"] -- I2C0 --> HUB["ESP32-C6 Home Hub<br/>HTTP :80 · BLE central · MQTT client"]
-        TSL["TSL2591 + HW390 soil<br/>(Living room)"] -- "I2C22 / SAADC" --> NRF["nRF54L15 node<br/>BLE peripheral"]
+        TSL["TSL2591 + 6x HW390 soil<br/>(ADS1115 for S2-S5)<br/>(Living room)"] -- "I2C22 / SAADC" --> NRF["nRF54L15 node<br/>BLE peripheral"]
         NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux + moisture" --> HUB
         IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token" --> HUB
         LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
@@ -63,6 +63,7 @@ flowchart TD
 | Hub sampler tick (sensors, 5-min history averages, watchdog, LAN scan schedule) | 10 s | `SAMPLE_PERIOD_S` (app.h) |
 | MQTT `state` publish | 60 s (first tick after a reconnect: at once) | `CONFIG_APP_MQTT_STATE_INTERVAL_S` |
 | MQTT `status` "online" repeat / keepalive / last will | 60 s / 60 s / broker fires "offline" after ~90 s | `ONLINE_EVERY_S`, `CONFIG_MQTT_KEEPALIVE` |
+| Living-room node sample + notify (lux, moisture, heartbeat) | 60 s (BLE link stays up; on subscribe: at once) | nRF `CONFIG_APP_SAMPLE_INTERVAL_S` / `_HEARTBEAT_INTERVAL_S` |
 | Node offline (living_room.online, `/api/nodes` online) | after 90 s without data; a BLE link silent 90 s is dropped and re-scanned | `CONFIG_APP_NODE_OFFLINE_S` |
 | Live page: hub offline / living-room stale | after 90 s without a state message | `OFFLINE_S` in my_website `static/live.js` |
 | Reboot if online but no state published | 15 min | `MQTT_STALL_S` (main.c) |

@@ -79,6 +79,11 @@ S2-S5 AOUT on ADS1115 AIN0-3 (I2C22, ADDR to GND = 0x48, shared with the TSL2591
 Do not use P1.07 (CTS) or P1.14 (LED3). Each AOUT has a 1 MOhm pull-down on the shield:
 no sensor / no ADS1115 = N/A (byte 255, -1 in /api/status and MQTT). The hub accepts up
 to 8 values. Calibrate `MOIST_DRY_MV`/`MOIST_WET_MV` in `src/moisture.h`.
+Hub 1.3.12+: the retained `history` topic has `soil1`..`soil6` (5-min averages, only sensors
+with a reading in the last 24 h), so the live page's moisture chart has 24 h without the
+browser being open. The message is ~8.5 KB with one sensor (buffer 10240 B, ~0.9 KB per
+sensor): with more than ~2 extra sensors the last soil series are left out (log warning)
+until the MQTT/TLS buffers grow.
 
 ## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
 

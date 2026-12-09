@@ -4,10 +4,12 @@
  * itself only keeps what a browser saw while it was open):
  *
  *   {"step":300,"end":<unix s>,"temp_c":[..],"humidity":[..],"pressure_hpa":[..],
- *    "co2_ppm":[..]}
+ *    "co2_ppm":[..],"lux":[..],"soil1":[..],..,"soil6":[..]}
  *
  * oldest value first, the last one for the bucket starting at "end", null
- * where there is no reading. Buckets are aligned to Unix time, so nothing is
+ * where there is no reading. soilN (living-room soil moisture %, sensor SN)
+ * is left out when it has no reading in the 24 h, and so are the last soil
+ * series if the message would not fit the MQTT buffer. Buckets are aligned to Unix time, so nothing is
  * stored before the clock is synced (wallclock.c).
  *
  * The data lives in RAM. After a restart mqtt_pub.c reads the retained
@@ -34,7 +36,7 @@ LOG_MODULE_REGISTER(history, LOG_LEVEL_INF);
 #define SLOTS   (24 * 3600 / STEP_S)    /* 288 */
 #define NONE    INT16_MIN
 
-enum { TEMP, HUM, PRES, CO2, LUX, NSERIES };
+enum { TEMP, HUM, PRES, CO2, LUX, SOIL1, NSERIES = SOIL1 + 6 };
 
 static const struct {
 	const char *key;
@@ -46,9 +48,17 @@ static const struct {
 	[PRES] = { "pressure_hpa", 10, 1 },
 	[CO2]  = { "co2_ppm", 1, 0 },
 	[LUX]  = { "lux", 1, 0 },          /* clamped to 32767 lx */
+	[SOIL1 + 0] = { "soil1", 1, 0 },   /* percent 0..100 */
+	[SOIL1 + 1] = { "soil2", 1, 0 },
+	[SOIL1 + 2] = { "soil3", 1, 0 },
+	[SOIL1 + 3] = { "soil4", 1, 0 },
+	[SOIL1 + 4] = { "soil5", 1, 0 },
+	[SOIL1 + 5] = { "soil6", 1, 0 },
 };
 
-static int16_t slot[NSERIES][SLOTS];
+/* 11 x 288 x 2 B = 6.3 KB in the otherwise unused 16 KB LP RAM: main RAM is
+ * full. NOLOAD/no-init: advance_to() fills every slot with NONE on first use. */
+static int16_t slot[NSERIES][SLOTS] __attribute__((section(".rtc_noinit.history")));
 static uint32_t end_b;          /* bucket (Unix s / STEP_S) of the newest slot, 0 = none */
 static uint32_t cur_b;          /* bucket being averaged, 0 = none */
 static double sum[NSERIES];
@@ -124,6 +134,12 @@ void history_add(const struct readings *r)
 	if (r->lr_online) {
 		sum[LUX] += r->lux;
 		count[LUX]++;
+		for (int i = 0; i < MIN(r->lr_moist_n, NSERIES - SOIL1); i++) {
+			if (r->lr_moist[i] <= 100) {
+				sum[SOIL1 + i] += r->lr_moist[i];
+				count[SOIL1 + i]++;
+			}
+		}
 	}
 	k_mutex_unlock(&lock);
 }
@@ -158,6 +174,15 @@ int history_encode(char *buf, size_t len)
 	}
 	n = snprintf(buf, len, "{\"step\":%d,\"end\":%u", STEP_S, (unsigned int)(end_b * STEP_S));
 	for (int s = 0; s < NSERIES && n < len; s++) {
+		size_t start = n;
+		bool any = s < SOIL1;
+
+		for (int i = 0; i < SLOTS && !any; i++) {
+			any = slot[s][i] != NONE;
+		}
+		if (!any) {
+			continue; /* soil sensor without a reading in the 24 h */
+		}
 		n += snprintf(buf + n, len - n, ",\"%s\":[", series[s].key);
 		for (uint32_t b = end_b - SLOTS + 1, i = 0; i < SLOTS && n < len; b++, i++) {
 			if (i > 0) {
@@ -167,6 +192,12 @@ int history_encode(char *buf, size_t len)
 		}
 		if (n < len) {
 			buf[n++] = ']';
+		}
+		if (s >= SOIL1 && n + 2 > len) {
+			/* optional series: drop it and the rest rather than the whole message */
+			LOG_WRN("history: no room for %s..soil6", series[s].key);
+			n = start;
+			break;
 		}
 	}
 	if (n + 2 > len) {

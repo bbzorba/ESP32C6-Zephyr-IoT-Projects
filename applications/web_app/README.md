@@ -159,7 +159,7 @@ no change on the hub or the website. Example client:
 | Topic | Content |
 |---|---|
 | `bbzorba/home-hub/v1/state` | hub, BME688, SCD40 CO₂ (`env.co2_ok`, `env.co2_ppm`), all nodes (JSON), every 60 s (`CONFIG_APP_MQTT_STATE_INTERVAL_S`) |
-| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure, CO₂), after each 5 min; read back after a restart |
+| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure, CO₂, living-room lux, soil moisture `soil1`..`soil6` for sensors with a reading; 1.3.12+), after each 5 min; read back after a restart. Kept in LP RAM (main RAM is full) |
 | `bbzorba/home-hub/v1/status` | `online` (again every minute); last will `offline` |
 
 `hub.reset` is why the chip last restarted (`power-on`, `brownout`,

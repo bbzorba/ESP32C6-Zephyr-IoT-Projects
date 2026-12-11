@@ -17,6 +17,7 @@ target_sources(app PRIVATE
   src/sensors.c
   src/bme688.c
   src/scd40.c
+  src/calib.c
   src/nodes.c
   src/mqtt_pub.c
   src/wallclock.c

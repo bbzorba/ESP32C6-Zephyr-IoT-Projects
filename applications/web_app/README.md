@@ -135,6 +135,8 @@ purple = LAN scan running.
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/` | dashboard |
+| GET | `/api/calibration` | stored sensor offsets, auto-calibration state, raw BME688 and SCD40 T/RH (read-only) |
+| POST | `/api/calibrate` | JSON `{"action":"set","bme_t":-6,"bme_rh":13,"bme_p":0,"scd_t":4,"asc":true}` (any subset; limits BME688 dT +-10 C, dRH +-20, dP +-20 hPa, SCD40 dT 0..20 C), `{"action":"auto"[,"ref_t","ref_rh","ref_p"]}` (5 min average vs SCD40 or given references, clamped to 5 C / 15 %RH) or `{"action":"reset"}` (BME688 offsets to 0) |
 | POST | `/api/co2/calibrate` | SCD40 forced recalibration, body: reference ppm (default 420) |
 | POST | `/api/ota/open` | Opens the mcumgr (OTA) window for 5 min, answers `{"open":true,"seconds":300}` |
 | GET | `/api/status` | firmware, BME688, SCD40 CO₂, chip temperature, CPU load, Wi-Fi, scan state |
@@ -185,6 +187,7 @@ each accepted command extends it by 5 min (`src/ota.c`).
 |---|---|
 | `src/main.c` | start-up, 10 s sampler tick, status LED |
 | `src/wifi.c` | Wi-Fi station, reconnect, offline watchdog |
+| `src/calib.c` | calibration offsets (settings/NVS in the `storage` partition), BME688 auto routine |
 | `src/sensors.c`, `src/bme688.c`, `src/scd40.c` | chip temperature, CPU load, BME688, SCD40 CO₂ |
 | `src/lan_scan.c` | ARP sweep + reverse DNS |
 | `src/nodes.c` | client node reports |

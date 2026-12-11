@@ -130,6 +130,7 @@ int main(void)
 	ota_log_boot();
 
 	watchdog_start();
+	calib_init();
 	http_server_start();
 	wifi_start();
 	if (lr_ble_start()) {

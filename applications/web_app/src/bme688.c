@@ -95,6 +95,28 @@ static void apply_temp_offset(struct readings *r)
 	r->temp_c = t_air;
 }
 
+/* Stored calibration (calib.c): temperature shift with the humidity
+ * recomputed for it (as for the board-heat offset), then RH and pressure
+ * offsets.
+ */
+void bme688_apply_calib(struct readings *r)
+{
+	struct calib c;
+	double t_new;
+
+	calib_get(&c, NULL);
+	if (c.bme_t_c100 != 0) {
+		t_new = r->raw_temp_c + c.bme_t_c100 / 100.0;
+		r->humidity = r->raw_humidity * svp(r->raw_temp_c) / svp(t_new);
+		r->temp_c = t_new;
+	} else {
+		r->temp_c = r->raw_temp_c;
+		r->humidity = r->raw_humidity;
+	}
+	r->humidity = CLAMP(r->humidity + c.bme_rh_c100 / 100.0, 0.0, 100.0);
+	r->pressure_hpa = r->raw_pressure_hpa + c.bme_p_c100 / 100.0;
+}
+
 int bme688_read(struct readings *r)
 {
 	const struct device *dev = find_sensor();
@@ -123,6 +145,10 @@ int bme688_read(struct readings *r)
 	r->humidity = sensor_value_to_double(&hum);
 	r->pressure_hpa = sensor_value_to_double(&press) * 10.0; /* driver reports kPa */
 	apply_temp_offset(r);
+	r->raw_temp_c = r->temp_c;
+	r->raw_humidity = r->humidity;
+	r->raw_pressure_hpa = r->pressure_hpa;
+	bme688_apply_calib(r);
 
 	/* A disturbed bus (bad joint, unpowered module on SDA/SCL) reads as
 	 * zeros or nonsense without an I2C error. Don't publish it: treat it as

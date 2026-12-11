@@ -10,6 +10,8 @@
  *   POST /api/node     sensor report from a client node (nodes.c)
  *   GET  /api/nodes    latest report of every node
  *   POST /api/co2/calibrate  SCD40 forced recalibration, body: reference ppm
+ *   GET  /api/calibration  stored sensor offsets + auto-calibration state (calib.c)
+ *   POST /api/calibrate    JSON {"action":"auto|set|reset", ...} sensor calibration
  *   POST /api/ota/open opens the mcumgr (OTA, UDP 1337) window (ota.c)
  */
 
@@ -575,6 +577,114 @@ static int co2_cal_handler(struct http_client_ctx *client, enum http_data_status
 	return 0;
 }
 
+/* GET /api/calibration (read-only) */
+static int calib_get_handler(struct http_client_ctx *client, enum http_data_status status_,
+			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			     void *user_data)
+{
+	auth_note(client, req);
+	static char buf[512];
+
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
+		json_response(rsp, buf, calib_encode(buf, sizeof(buf)));
+	}
+	return 0;
+}
+
+struct cal_req {
+	char action[8];
+	double bme_t, bme_rh, bme_p, scd_t;
+	bool asc;
+	double ref_t, ref_rh, ref_p;
+};
+
+static const struct json_obj_descr cal_req_descr[] = {
+	JSON_OBJ_DESCR_PRIM(struct cal_req, action, JSON_TOK_STRING_BUF),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, bme_t, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, bme_rh, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, bme_p, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, scd_t, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, asc, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_t, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_rh, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_p, JSON_TOK_DOUBLE_FP),
+};
+
+/* POST /api/calibrate, JSON body (all numbers validated in calib.c):
+ *   {"action":"auto"[,"ref_t":C][,"ref_rh":%][,"ref_p":hPa]}  5 min BME688 auto calibration
+ *   {"action":"set"[,"bme_t"][,"bme_rh"][,"bme_p"][,"scd_t"][,"asc":bool]}  explicit offsets
+ *   {"action":"reset"}  BME688 offsets back to 0
+ */
+static int calib_post_handler(struct http_client_ctx *client, enum http_data_status status_,
+			      const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			      void *user_data)
+{
+	auth_note(client, req);
+	static char body[256];
+	static size_t len;
+	static bool overflow;
+
+	if (status_ == HTTP_SERVER_DATA_ABORTED) {
+		len = 0;
+		overflow = false;
+		return 0;
+	}
+	if (len + req->data_len < sizeof(body)) {
+		memcpy(body + len, req->data, req->data_len);
+		len += req->data_len;
+	} else {
+		overflow = true;
+	}
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		struct cal_req c;
+		int64_t m;
+		int ret = -EINVAL;
+		bool ok = auth_ok(client, req), big = overflow;
+
+		body[len] = '\0';
+		memset(&c, 0, sizeof(c));
+		m = ok && !big ? json_obj_parse(body, len, cal_req_descr, ARRAY_SIZE(cal_req_descr), &c) : -1;
+		len = 0;
+		overflow = false;
+		if (!ok) {
+			deny(rsp);
+			return 0;
+		}
+		if (m > 0 && (m & BIT(0))) {
+			if (strcmp(c.action, "auto") == 0) {
+				struct calib_ref ref = {
+					.have_t = m & BIT(6), .t = c.ref_t,
+					.have_rh = m & BIT(7), .rh = c.ref_rh,
+					.have_p = m & BIT(8), .p = c.ref_p,
+				};
+
+				ret = calib_auto_start(&ref);
+			} else if (strcmp(c.action, "set") == 0 && (m & (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5)))) {
+				bool asc = c.asc;
+
+				ret = calib_set((m & BIT(1)) ? &c.bme_t : NULL, (m & BIT(2)) ? &c.bme_rh : NULL,
+						(m & BIT(3)) ? &c.bme_p : NULL, (m & BIT(4)) ? &c.scd_t : NULL,
+						(m & BIT(5)) ? &asc : NULL);
+			} else if (strcmp(c.action, "reset") == 0) {
+				ret = calib_reset_bme();
+			}
+		}
+		LOG_INF("Calibration request '%s' -> %d", m > 0 && (m & BIT(0)) ? c.action : "?", ret);
+		if (ret) {
+			rsp->status = ret == -ENODEV || ret == -ENOTSUP ? HTTP_503_SERVICE_UNAVAILABLE
+									: HTTP_400_BAD_REQUEST;
+			rsp->final_chunk = true;
+		} else {
+			json_response(rsp, "{\"ok\":true}", 0);
+		}
+	}
+	return 0;
+}
+
 static int nodes_get_handler(struct http_client_ctx *client, enum http_data_status status_,
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
@@ -632,6 +742,22 @@ static struct http_resource_detail_dynamic co2_cal_detail = {
 	.cb = co2_cal_handler,
 };
 
+static struct http_resource_detail_dynamic calib_get_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_GET),
+	},
+	.cb = calib_get_handler,
+};
+
+static struct http_resource_detail_dynamic calib_post_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = calib_post_handler,
+};
+
 static struct http_resource_detail_dynamic scan_detail = {
 	.common = {
 		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
@@ -660,4 +786,6 @@ HTTP_RESOURCE_DEFINE(scan_res, hub_http_service, "/api/scan", &scan_detail);
 HTTP_RESOURCE_DEFINE(node_res, hub_http_service, "/api/node", &node_post_detail);
 HTTP_RESOURCE_DEFINE(nodes_res, hub_http_service, "/api/nodes", &nodes_get_detail);
 HTTP_RESOURCE_DEFINE(co2_cal_res, hub_http_service, "/api/co2/calibrate", &co2_cal_detail);
+HTTP_RESOURCE_DEFINE(calib_get_res, hub_http_service, "/api/calibration", &calib_get_detail);
+HTTP_RESOURCE_DEFINE(calib_post_res, hub_http_service, "/api/calibrate", &calib_post_detail);
 HTTP_RESOURCE_DEFINE(ota_open_res, hub_http_service, "/api/ota/open", &ota_open_detail);

@@ -34,6 +34,12 @@ API or token is broken, power-cycle the hub and run `make ota` within 5 min.
 Rollback images are kept in
 `/mnt/f/dev/.claude-notes/rollback-web_app-*.signed.bin`.
 
+Sensor calibration (since 1.3.13, API token needed): offsets are stored in the
+`storage` flash partition (Zephyr settings/NVS) and survive OTA. `GET /api/calibration`
+shows them; `POST /api/calibrate` sets them (README, API table). SCD40 forced
+recalibration (fresh outdoor air, 3+ min in it): `curl -X POST -H "X-Hub-Token: ..." -d 420 http://<hub>/api/co2/calibrate`.
+The BME688 gas (MOX) value is not read by the hub, so there is no gas baseline to reset.
+
 ## Living-room node (nRF54L15 DK) — `nRF54L15-Zephyr-BLE-Projects`
 
 The J-Link is attached to Windows, so the `-win` targets call the Windows tools.

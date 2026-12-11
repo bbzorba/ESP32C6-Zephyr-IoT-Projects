@@ -36,7 +36,7 @@ flowchart LR
 ```mermaid
 flowchart TD
     T([Sampler tick, every 10 s]) --> W[Feed watchdog]
-    W --> S[Read BME688 / SCD40 / die temp]
+    W --> S[Read BME688 / SCD40 / die temp, apply stored calibration offsets]
     S --> L[Take latest living-room BLE data<br/>online if data < 90 s old]
     L --> H[Add to 5-min history bucket]
     H --> M{Wi-Fi + MQTT up?}

@@ -72,6 +72,7 @@ void sensors_sample(void)
 
 	r.env_state = bme688_read(&r);
 	r.co2_state = scd40_read(&r);
+	calib_tick(&r);
 	{
 		struct lr_status lr;
 

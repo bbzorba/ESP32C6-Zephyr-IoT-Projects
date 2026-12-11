@@ -42,6 +42,7 @@ static const struct device *sensor;     /* NULL = not found (sampler thread) */
 static bool lost;                       /* answered before, then failed */
 static int pressure_set;                /* hPa last sent to the sensor */
 static uint32_t calls;
+static uint32_t applied_gen = UINT32_MAX;       /* calib.c generation sent to the sensor */
 static atomic_t cal_target;             /* ppm to recalibrate to, 0 = none */
 static char cal_result[48] = "none";
 static K_MUTEX_DEFINE(lock);            /* guards cal_result */
@@ -60,6 +61,7 @@ static const struct device *find_sensor(void)
 			sensor = candidates[i];
 			lost = false;
 			pressure_set = 0;       /* its settings are lost with power */
+			applied_gen = UINT32_MAX;       /* so are the stored calibration settings */
 			LOG_INF("SCD40 found: %s", sensor->name);
 			return sensor;
 		}
@@ -115,6 +117,46 @@ static void update_pressure(const struct device *dev, const struct readings *r)
 	}
 }
 
+/* Sends the stored temperature offset / ASC state (calib.c) to the sensor
+ * when they changed or after (re)init. They are never persisted into the
+ * sensor's EEPROM (no wear): the hub re-sends them from its own storage.
+ * Untouched settings keep the sensor's own defaults.
+ */
+static void apply_calib(const struct device *dev)
+{
+	struct calib c;
+	uint32_t gen;
+
+	calib_get(&c, &gen);
+	if (gen == applied_gen) {
+		return;
+	}
+	applied_gen = gen;
+	if (c.scd_t_set) {
+		struct sensor_value v = { .val1 = c.scd_t_c100 / 100,
+					  .val2 = (c.scd_t_c100 % 100) * 10000 };
+
+		if (sensor_attr_set(dev, SENSOR_CHAN_CO2,
+				    (enum sensor_attribute)SENSOR_ATTR_SCD4X_TEMPERATURE_OFFSET, &v)) {
+			LOG_ERR("SCD40 temperature offset not set");
+		} else {
+			LOG_INF("SCD40 temperature offset %u.%02u C", c.scd_t_c100 / 100,
+				c.scd_t_c100 % 100);
+		}
+	}
+	if (c.asc_set) {
+		struct sensor_value v = { .val1 = c.asc_on ? 1 : 0 };
+
+		if (sensor_attr_set(dev, SENSOR_CHAN_CO2,
+				    (enum sensor_attribute)SENSOR_ATTR_SCD4X_AUTOMATIC_CALIB_ENABLE, &v)) {
+			LOG_ERR("SCD40 ASC state not set");
+		} else {
+			LOG_INF("SCD40 ASC %s", c.asc_on ? "on" : "off");
+		}
+	}
+	pressure_set = 0;
+}
+
 int scd40_read(struct readings *r)
 {
 	const struct device *dev = find_sensor();
@@ -131,6 +173,7 @@ int scd40_read(struct readings *r)
 		return -EAGAIN;         /* measurements restart, next reading in ~5 s */
 	}
 
+	apply_calib(dev);
 	update_pressure(dev, r);
 
 	ret = sensor_sample_fetch(dev);
@@ -145,6 +188,16 @@ int scd40_read(struct readings *r)
 	sensor_channel_get(dev, SENSOR_CHAN_CO2, &co2);
 	if (co2.val1 <= 0) {
 		return -EAGAIN;         /* first measurement not ready yet */
+	}
+	{
+		struct sensor_value t, h;
+
+		if (sensor_channel_get(dev, SENSOR_CHAN_AMBIENT_TEMP, &t) == 0 &&
+		    sensor_channel_get(dev, SENSOR_CHAN_HUMIDITY, &h) == 0) {
+			r->scd_temp_c = sensor_value_to_double(&t);
+			r->scd_humidity = sensor_value_to_double(&h);
+			r->scd_rht_ok = true;
+		}
 	}
 	r->co2_ppm = co2.val1;
 	return 0;

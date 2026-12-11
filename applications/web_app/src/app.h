@@ -65,6 +65,12 @@ struct readings {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
+	double raw_temp_c;      /* BME688 before the stored calibration offsets (calib.c) */
+	double raw_humidity;
+	double raw_pressure_hpa;
+	bool scd_rht_ok;        /* SCD40 temperature/humidity valid (calibration reference) */
+	double scd_temp_c;
+	double scd_humidity;
 	int co2_state;          /* SCD40: 0 ok, -ENODEV no sensor, -EAGAIN none yet */
 	uint32_t co2_ppm;
 	bool lr_online;         /* living-room-node: link up, data < CONFIG_APP_NODE_OFFLINE_S old */
@@ -146,5 +152,41 @@ void scd40_status(char *buf, size_t len, int *pressure_hpa);
 /* --- bme688.c: BME688 on I2C0 --- */
 /* Fills the environment fields of r. 0 on success, -ENODEV if no sensor. */
 int bme688_read(struct readings *r);
+/* Temperature, humidity and pressure with the stored calibration offsets */
+void bme688_apply_calib(struct readings *r);
+
+/* --- calib.c: stored sensor calibration (Zephyr settings/NVS) + auto routine --- */
+struct calib {
+	int16_t bme_t_c100;     /* BME688 offsets, added to the reading (1/100 unit) */
+	int16_t bme_rh_c100;
+	int16_t bme_p_c100;     /* hPa/100 */
+	uint16_t scd_t_c100;    /* SCD40 temperature offset (0..20 C), valid if scd_t_set */
+	bool scd_t_set;
+	bool asc_set;           /* user changed the SCD40 ASC state */
+	bool asc_on;
+};
+struct calib_ref {              /* explicit references for the auto routine */
+	bool have_t, have_rh, have_p;
+	double t, rh, p;
+};
+#define CALIB_MAX_T   10.0      /* BME688 limits, explicit values */
+#define CALIB_MAX_RH  20.0
+#define CALIB_AUTO_MAX_T   5.0  /* ... clamp for the auto routine */
+#define CALIB_AUTO_MAX_RH  15.0
+#define CALIB_MAX_P   20.0
+#define CALIB_SCD_T_MAX 20.0
+
+void calib_init(void);
+void calib_get(struct calib *out, uint32_t *gen);
+/* Validates and stores (persistent). Any NULL pointer keeps that value. */
+int calib_set(const double *bme_t, const double *bme_rh, const double *bme_p,
+	      const double *scd_t, const bool *asc);
+int calib_reset_bme(void);
+/* Starts the averaging run (5 min) against the SCD40 and/or explicit refs. */
+int calib_auto_start(const struct calib_ref *ref);
+/* Sampler tick: feeds the running auto calibration. */
+void calib_tick(const struct readings *r);
+/* Read-only JSON for GET /api/calibration. Length or negative error. */
+int calib_encode(char *buf, size_t len);
 
 #endif /* APP_H_ */

@@ -39,6 +39,11 @@ Sensor calibration (since 1.3.13, API token needed): offsets are stored in the
 shows them; `POST /api/calibrate` sets them (README, API table). SCD40 forced
 recalibration (fresh outdoor air, 3+ min in it): `curl -X POST -H "X-Hub-Token: ..." -d 420 http://<hub>/api/co2/calibrate`.
 The BME688 gas (MOX) value is not read by the hub, so there is no gas baseline to reset.
+Since 1.3.14 the BME688 also has a two-point (linear) mode: `{"action":"set","bme_t_gain":g,"bme_t":b,
+"bme_rh_gain":g,"bme_rh":b}` gives T = g*raw + b and RH = g*raw + b (no humidity recompute); a gain of 0
+switches back to offset-only. Fitted 2026-12-11 from indoor (raw 25.60 C / 40.28 % = 21.0 C / 53 %, user
+reference) and outdoor (raw 4.64 C / 61.1 % = 3.3 C / 79 %, Open-Meteo Munich-Aubing 13:00): T gain 0.8443,
+offset -0.62 C; RH gain 1.2482, offset +2.72 %. SCD40 FRC done outdoors 2026-12-11 (425 ppm, -3 ppm).
 
 ## Living-room node (nRF54L15 DK) — `nRF54L15-Zephyr-BLE-Projects`
 

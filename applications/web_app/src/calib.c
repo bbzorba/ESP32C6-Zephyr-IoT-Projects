@@ -96,8 +96,9 @@ void calib_init(void)
 		LOG_ERR("Calibration storage unavailable (%d)", ret);
 		return;
 	}
-	LOG_INF("Calibration: BME688 dT %d dRH %d dP %d (1/100), SCD40 dT %s, ASC %s",
-		cal.bme_t_c100, cal.bme_rh_c100, cal.bme_p_c100,
+	LOG_INF("Calibration: BME688 dT %d dRH %d dP %d (1/100), gains T %d RH %d (1/10000), "
+		"SCD40 dT %s, ASC %s",
+		cal.bme_t_c100, cal.bme_rh_c100, cal.bme_p_c100, cal.bme_t_gain_e4, cal.bme_rh_gain_e4,
 		cal.scd_t_set ? "set" : "sensor default",
 		cal.asc_set ? (cal.asc_on ? "on" : "off") : "sensor default");
 }
@@ -150,10 +151,32 @@ int calib_set(const double *bt, const double *brh, const double *bp, const doubl
 	return 0;
 }
 
+int calib_set_gains(const double *tg, const double *rhg)
+{
+	/* 0 switches a gain off (offset-only mode when both are 0) */
+	if ((tg != NULL && *tg != 0.0 && bad(tg, CALIB_GAIN_MIN, CALIB_GAIN_MAX)) ||
+	    (rhg != NULL && *rhg != 0.0 && bad(rhg, CALIB_GAIN_MIN, CALIB_GAIN_MAX))) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&lock, K_FOREVER);
+	if (tg != NULL) {
+		cal.bme_t_gain_e4 = (int16_t)lround(*tg * 10000.0);
+	}
+	if (rhg != NULL) {
+		cal.bme_rh_gain_e4 = (int16_t)lround(*rhg * 10000.0);
+	}
+	save_locked();
+	LOG_INF("Calibration set: BME688 gains T %d RH %d (1/10000)",
+		cal.bme_t_gain_e4, cal.bme_rh_gain_e4);
+	k_mutex_unlock(&lock);
+	return 0;
+}
+
 int calib_reset_bme(void)
 {
 	k_mutex_lock(&lock, K_FOREVER);
 	cal.bme_t_c100 = cal.bme_rh_c100 = cal.bme_p_c100 = 0;
+	cal.bme_t_gain_e4 = cal.bme_rh_gain_e4 = 0;
 	job.active = false;
 	save_locked();
 	snprintf(result, sizeof(result), "BME688 offsets reset");
@@ -202,6 +225,7 @@ static void finish_locked(void)
 		return;
 	}
 	if (job.n_t >= CAL_MIN_TICKS) {
+		cal.bme_t_gain_e4 = cal.bme_rh_gain_e4 = 0; /* auto = offset-only mode */
 		cal.bme_t_c100 = to_c100(job.sum_rt / job.n_t - job.sum_bt / job.n_t,
 					 CALIB_AUTO_MAX_T, &clamped);
 	}
@@ -261,7 +285,7 @@ static void c100(char *b, size_t n, int v)
 int calib_encode(char *buf, size_t len)
 {
 	struct readings r;
-	char a[9][12];
+	char a[11][12];
 	int n;
 
 	sensors_get(&r);
@@ -275,12 +299,15 @@ int calib_encode(char *buf, size_t len)
 	c100(a[6], sizeof(a[6]), (int)lround(r.raw_pressure_hpa * 100));
 	c100(a[7], sizeof(a[7]), (int)lround(r.scd_temp_c * 100));
 	c100(a[8], sizeof(a[8]), (int)lround(r.scd_humidity * 100));
+	snprintf(a[9], sizeof(a[9]), "%d.%04d", cal.bme_t_gain_e4 / 10000, abs(cal.bme_t_gain_e4) % 10000);
+	snprintf(a[10], sizeof(a[10]), "%d.%04d", cal.bme_rh_gain_e4 / 10000, abs(cal.bme_rh_gain_e4) % 10000);
 	n = snprintf(buf, len,
-		     "{\"bme_t\":%s,\"bme_rh\":%s,\"bme_p\":%s,\"scd_t_set\":%s,\"scd_t\":%s,"
+		     "{\"bme_t\":%s,\"bme_rh\":%s,\"bme_p\":%s,\"bme_t_gain\":%s,\"bme_rh_gain\":%s,"
+		     "\"scd_t_set\":%s,\"scd_t\":%s,"
 		     "\"asc_set\":%s,\"asc\":%s,\"running\":%s,\"progress\":%u,\"total\":%d,"
 		     "\"result\":\"%s\",\"raw_t\":%s,\"raw_rh\":%s,\"raw_p\":%s,"
 		     "\"scd_temp\":%s,\"scd_rh\":%s}",
-		     a[0], a[1], a[2], cal.scd_t_set ? "true" : "false", a[3],
+		     a[0], a[1], a[2], a[9], a[10], cal.scd_t_set ? "true" : "false", a[3],
 		     cal.asc_set ? "true" : "false", cal.asc_on ? "true" : "false",
 		     job.active ? "true" : "false", job.ticks, CAL_TICKS, result,
 		     a[4], a[5], a[6], a[7], a[8]);

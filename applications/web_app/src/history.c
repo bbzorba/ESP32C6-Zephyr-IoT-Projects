@@ -132,8 +132,10 @@ void history_add(const struct readings *r)
 		count[CO2]++;
 	}
 	if (r->lr_online) {
-		sum[LUX] += r->lux;
-		count[LUX]++;
+		if (r->lux >= 0) { /* -1 = N/A: not averaged */
+			sum[LUX] += r->lux;
+			count[LUX]++;
+		}
 		for (int i = 0; i < MIN(r->lr_moist_n, NSERIES - SOIL1); i++) {
 			if (r->lr_moist[i] <= 100) {
 				sum[SOIL1 + i] += r->lr_moist[i];

@@ -600,6 +600,7 @@ struct cal_req {
 	double bme_t, bme_rh, bme_p, scd_t;
 	bool asc;
 	double ref_t, ref_rh, ref_p;
+	double bme_t_gain, bme_rh_gain;
 };
 
 static const struct json_obj_descr cal_req_descr[] = {
@@ -612,11 +613,15 @@ static const struct json_obj_descr cal_req_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_t, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_rh, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct cal_req, ref_p, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, bme_t_gain, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct cal_req, bme_rh_gain, JSON_TOK_DOUBLE_FP),
 };
 
 /* POST /api/calibrate, JSON body (all numbers validated in calib.c):
  *   {"action":"auto"[,"ref_t":C][,"ref_rh":%][,"ref_p":hPa]}  5 min BME688 auto calibration
- *   {"action":"set"[,"bme_t"][,"bme_rh"][,"bme_p"][,"scd_t"][,"asc":bool]}  explicit offsets
+ *   {"action":"set"[,"bme_t"][,"bme_rh"][,"bme_p"][,"scd_t"][,"asc":bool]
+ *    [,"bme_t_gain"][,"bme_rh_gain"]}  explicit offsets; a gain (0.5..1.5) selects the
+ *    two-point linear BME688 mode (T = g*raw + bme_t, RH = g*raw + bme_rh), 0 = off
  *   {"action":"reset"}  BME688 offsets back to 0
  */
 static int calib_post_handler(struct http_client_ctx *client, enum http_data_status status_,
@@ -663,12 +668,22 @@ static int calib_post_handler(struct http_client_ctx *client, enum http_data_sta
 				};
 
 				ret = calib_auto_start(&ref);
-			} else if (strcmp(c.action, "set") == 0 && (m & (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5)))) {
+			} else if (strcmp(c.action, "set") == 0 &&
+				   (m & (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5) | BIT(9) | BIT(10)))) {
 				bool asc = c.asc;
 
-				ret = calib_set((m & BIT(1)) ? &c.bme_t : NULL, (m & BIT(2)) ? &c.bme_rh : NULL,
-						(m & BIT(3)) ? &c.bme_p : NULL, (m & BIT(4)) ? &c.scd_t : NULL,
-						(m & BIT(5)) ? &asc : NULL);
+				ret = 0;
+				if (m & (BIT(9) | BIT(10))) {
+					ret = calib_set_gains((m & BIT(9)) ? &c.bme_t_gain : NULL,
+							      (m & BIT(10)) ? &c.bme_rh_gain : NULL);
+				}
+				if (ret == 0 && (m & (BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5)))) {
+					ret = calib_set((m & BIT(1)) ? &c.bme_t : NULL,
+							(m & BIT(2)) ? &c.bme_rh : NULL,
+							(m & BIT(3)) ? &c.bme_p : NULL,
+							(m & BIT(4)) ? &c.scd_t : NULL,
+							(m & BIT(5)) ? &asc : NULL);
+				}
 			} else if (strcmp(c.action, "reset") == 0) {
 				ret = calib_reset_bme();
 			}

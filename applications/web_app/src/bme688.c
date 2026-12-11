@@ -95,7 +95,8 @@ static void apply_temp_offset(struct readings *r)
 	r->temp_c = t_air;
 }
 
-/* Stored calibration (calib.c): temperature shift with the humidity
+/* Stored calibration (calib.c). Two-point mode (a gain is set): linear
+ * T and RH, pressure offset. Otherwise: temperature shift with the humidity
  * recomputed for it (as for the board-heat offset), then RH and pressure
  * offsets.
  */
@@ -105,6 +106,16 @@ void bme688_apply_calib(struct readings *r)
 	double t_new;
 
 	calib_get(&c, NULL);
+	if (c.bme_t_gain_e4 != 0 || c.bme_rh_gain_e4 != 0) {
+		/* two-point linear calibration (indoor + outdoor reference) */
+		double gt = c.bme_t_gain_e4 ? c.bme_t_gain_e4 / 10000.0 : 1.0;
+		double gh = c.bme_rh_gain_e4 ? c.bme_rh_gain_e4 / 10000.0 : 1.0;
+
+		r->temp_c = gt * r->raw_temp_c + c.bme_t_c100 / 100.0;
+		r->humidity = CLAMP(gh * r->raw_humidity + c.bme_rh_c100 / 100.0, 0.0, 100.0);
+		r->pressure_hpa = r->raw_pressure_hpa + c.bme_p_c100 / 100.0;
+		return;
+	}
 	if (c.bme_t_c100 != 0) {
 		t_new = r->raw_temp_c + c.bme_t_c100 / 100.0;
 		r->humidity = r->raw_humidity * svp(r->raw_temp_c) / svp(t_new);

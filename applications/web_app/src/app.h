@@ -164,6 +164,11 @@ struct calib {
 	bool scd_t_set;
 	bool asc_set;           /* user changed the SCD40 ASC state */
 	bool asc_on;
+	/* Two-point (linear) BME688 mode, gains x10000; 0 = not set (gain 1).
+	 * If either gain is set: T = gT*raw + dT, RH = gRH*raw + dRH, no
+	 * humidity recompute for the temperature shift (see bme688_apply_calib). */
+	int16_t bme_t_gain_e4;
+	int16_t bme_rh_gain_e4;
 };
 struct calib_ref {              /* explicit references for the auto routine */
 	bool have_t, have_rh, have_p;
@@ -174,6 +179,8 @@ struct calib_ref {              /* explicit references for the auto routine */
 #define CALIB_AUTO_MAX_T   5.0  /* ... clamp for the auto routine */
 #define CALIB_AUTO_MAX_RH  15.0
 #define CALIB_MAX_P   20.0
+#define CALIB_GAIN_MIN 0.5      /* two-point gains (T and RH) */
+#define CALIB_GAIN_MAX 1.5
 #define CALIB_SCD_T_MAX 20.0
 
 void calib_init(void);
@@ -181,6 +188,8 @@ void calib_get(struct calib *out, uint32_t *gen);
 /* Validates and stores (persistent). Any NULL pointer keeps that value. */
 int calib_set(const double *bme_t, const double *bme_rh, const double *bme_p,
 	      const double *scd_t, const bool *asc);
+/* Two-point gains for T and RH (CALIB_GAIN_MIN..MAX; 0 = back to offset-only). */
+int calib_set_gains(const double *t_gain, const double *rh_gain);
 int calib_reset_bme(void);
 /* Starts the averaging run (5 min) against the SCD40 and/or explicit refs. */
 int calib_auto_start(const struct calib_ref *ref);

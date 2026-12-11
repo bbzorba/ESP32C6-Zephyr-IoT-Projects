@@ -80,7 +80,8 @@ void sensors_sample(void)
 		r.lr_age_s = lr.have_data ? (uint32_t)((k_uptime_get() - lr.last_rx_ms) / 1000) : 0;
 		r.lr_online = lr.connected && lr.have_data && r.lr_age_s < CONFIG_APP_NODE_OFFLINE_S;
 		r.lr_heartbeat = lr.heartbeat;
-		r.lux = lr.milli_lux / 1000.0;
+		/* 0xFFFFFFFF milli-lux = node has no / failed light sensor -> N/A (-1) */
+		r.lux = lr.milli_lux == 0xFFFFFFFFu ? -1.0 : lr.milli_lux / 1000.0;
 		r.lr_moist_n = MIN(lr.moist_n, sizeof(r.lr_moist));
 		memcpy(r.lr_moist, lr.moist, r.lr_moist_n);
 	}

@@ -54,6 +54,7 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 struct hub_json {
 	double chip_temp_c;
 	double cpu_load_pct;
+	double ram_pct;
 	uint32_t uptime_s;
 	int32_t rssi;
 	const char *reset;
@@ -71,6 +72,7 @@ struct env_json {
 static const struct json_obj_descr hub_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct hub_json, chip_temp_c, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, cpu_load_pct, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct hub_json, ram_pct, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, uptime_s, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, rssi, JSON_TOK_NUMBER),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, reset, JSON_TOK_STRING),
@@ -330,6 +332,7 @@ static int publish_state(void)
 	hub = (struct hub_json){
 		.chip_temp_c = r.chip_temp_c,
 		.cpu_load_pct = r.cpu_load_pct,
+		.ram_pct = r.heap_pct,
 		.uptime_s = k_uptime_seconds(),
 		.rssi = wst.rssi,
 		.reset = ota_reset_cause(),
@@ -374,9 +377,9 @@ static int publish_state(void)
 	}
 	len += snprintf(payload + len, sizeof(payload) - len,
 			"\"hub\":%s,\"env\":%s,\"living_room\":{\"online\":%s,\"lux\":%.1f,"
-			"\"moisture\":[%s],\"age_s\":%u},\"nodes\":",
+			"\"moisture\":[%s],\"age_s\":%u,\"rssi\":%d},\"nodes\":",
 			hub_buf, env_buf, r.lr_online ? "true" : "false", r.lr_online ? r.lux : 0.0,
-			moist_buf, (unsigned int)r.lr_age_s);
+			moist_buf, (unsigned int)r.lr_age_s, r.lr_rssi);
 	ret = nodes_encode(payload + len, sizeof(payload) - len - 1);
 	if (ret) {
 		return ret;

@@ -61,6 +61,11 @@ struct readings {
 	bool chip_ok;
 	double chip_temp_c;
 	double cpu_load_pct;    /* CPU busy share since the previous tick */
+	double heap_pct;        /* system heap in use now, % */
+	double heap_peak_pct;   /* system heap high-water mark since boot, % */
+	uint32_t stack_min_free; /* least unused stack bytes of any thread (checked once a minute) */
+	const char *stack_min_thread; /* ...and that thread's name */
+	const char *stack_low;  /* the 3 tightest threads, "name:unused_bytes,..." */
 	int env_state;          /* 0 ok, -ENODEV no sensor, -EAGAIN none yet */
 	double temp_c;
 	double humidity;
@@ -79,6 +84,7 @@ struct readings {
 	double lux;             /* living room light (TSL2591) */
 	uint8_t lr_moist_n;     /* soil sensors reported by the node (0 = none) */
 	uint8_t lr_moist[8];    /* percent 0..100, 255 = no reading */
+	int lr_rssi;            /* dBm the hub receives the node with, 0 = unknown (none in the last 2 min) */
 };
 
 void sensors_sample(void);

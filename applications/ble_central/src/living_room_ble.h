@@ -21,6 +21,7 @@
 #define LR_MOIST_MAX 8
 #define LR_MOIST_INVALID 0xFF
 #define LR_NODE_NAME "living-room-node"
+#define LR_RSSI_NONE 127 /* HCI "RSSI not available" */
 
 struct lr_status {
 	bool connected;       /* encrypted link + subscribed */
@@ -30,9 +31,15 @@ struct lr_status {
 	uint8_t moist_n;      /* number of soil sensors reported (0 = none/unsupported) */
 	uint8_t moist[LR_MOIST_MAX]; /* percent, LR_MOIST_INVALID = no reading */
 	int64_t last_rx_ms;   /* k_uptime_get() of the last notification */
+	int8_t rssi;          /* dBm the hub receives the node with (link, else last advert), LR_RSSI_NONE = unknown */
+	int64_t rssi_ms;      /* k_uptime_get() of that measurement */
 };
 
 int lr_ble_start(void);
 void lr_ble_get(struct lr_status *out);
+/* Reads the RSSI of the live link (HCI Read RSSI) into lr_status.rssi. Blocking:
+ * call from a thread, not from a BT callback or the system work queue.
+ */
+void lr_ble_poll_rssi(void);
 
 #endif

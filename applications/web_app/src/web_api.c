@@ -80,6 +80,7 @@ struct lr_json {
 	size_t moisture_len;
 	uint32_t heartbeat;
 	uint32_t age_s;
+	int32_t rssi; /* dBm, 0 = unknown */
 };
 
 struct scan_json {
@@ -101,6 +102,11 @@ struct status_json {
 	bool chip_ok;
 	double chip_temp_c;
 	double cpu_load_pct;
+	double heap_pct;
+	double heap_peak_pct;
+	uint32_t stack_min_free;
+	const char *stack_min_thread;
+	const char *stack_low;
 	struct env_json env;
 	struct wifi_json wifi;
 	struct scan_json scan;
@@ -139,6 +145,7 @@ static const struct json_obj_descr lr_descr[] = {
 	JSON_OBJ_DESCR_ARRAY(struct lr_json, moisture, 8, moisture_len, JSON_TOK_NUMBER),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, heartbeat, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, age_s, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, rssi, JSON_TOK_NUMBER),
 };
 
 static const struct json_obj_descr scan_descr[] = {
@@ -160,6 +167,11 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct status_json, chip_ok, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct status_json, chip_temp_c, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct status_json, cpu_load_pct, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct status_json, heap_pct, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct status_json, heap_peak_pct, JSON_TOK_DOUBLE_FP),
+	JSON_OBJ_DESCR_PRIM(struct status_json, stack_min_free, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, stack_min_thread, JSON_TOK_STRING),
+	JSON_OBJ_DESCR_PRIM(struct status_json, stack_low, JSON_TOK_STRING),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, env, env_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, wifi, wifi_descr),
 	JSON_OBJ_DESCR_OBJECT(struct status_json, scan, scan_descr),
@@ -220,6 +232,11 @@ static void fill_status(void)
 	status.chip_ok = r.chip_ok;
 	status.chip_temp_c = r.chip_temp_c;
 	status.cpu_load_pct = r.cpu_load_pct;
+	status.heap_pct = r.heap_pct;
+	status.heap_peak_pct = r.heap_peak_pct;
+	status.stack_min_free = r.stack_min_free;
+	status.stack_min_thread = r.stack_min_thread ? r.stack_min_thread : "";
+	status.stack_low = r.stack_low ? r.stack_low : "";
 	status.env = (struct env_json){
 		.present = r.env_state != -ENODEV,
 		.ok = r.env_state == 0,
@@ -244,6 +261,7 @@ static void fill_status(void)
 		.lux = r.lr_online ? r.lux : 0,
 		.heartbeat = r.lr_heartbeat,
 		.age_s = r.lr_age_s,
+		.rssi = r.lr_rssi,
 	};
 	if (r.lr_online) {
 		status.living_room.moisture_len = r.lr_moist_n;

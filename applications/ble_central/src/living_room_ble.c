@@ -13,6 +13,7 @@
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/bluetooth/hci.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/settings/settings.h>
 
@@ -34,7 +35,7 @@ static struct bt_uuid_128 lux_uuid = BT_UUID_INIT_128(LR_UUID_BASE(3));
 static struct bt_uuid_128 moist_uuid = BT_UUID_INIT_128(LR_UUID_BASE(4));
 
 static struct bt_conn *conn;
-static struct lr_status st;
+static struct lr_status st = { .rssi = LR_RSSI_NONE };
 static struct k_spinlock lock;
 
 static struct bt_gatt_discover_params disc;
@@ -91,6 +92,13 @@ static void device_found(const bt_addr_le_t *addr, int8_t rssi, uint8_t type,
 	}
 	if (bt_le_scan_stop()) {
 		return;
+	}
+	{
+		k_spinlock_key_t k = k_spin_lock(&lock);
+
+		st.rssi = rssi;
+		st.rssi_ms = k_uptime_get();
+		k_spin_unlock(&lock, k);
 	}
 	bt_addr_le_to_str(addr, s, sizeof(s));
 	LOG_INF("Found %s (rssi %d), connecting", s, rssi);
@@ -352,6 +360,39 @@ void lr_ble_get(struct lr_status *out)
 
 	*out = st;
 	k_spin_unlock(&lock, k);
+}
+
+void lr_ble_poll_rssi(void)
+{
+	struct bt_hci_cp_read_rssi *cp;
+	struct bt_hci_rp_read_rssi *rp;
+	struct net_buf *buf, *rsp = NULL;
+	struct bt_conn *c;
+	uint16_t handle;
+	k_spinlock_key_t k = k_spin_lock(&lock);
+	bool up = st.connected;
+
+	k_spin_unlock(&lock, k);
+	c = (up && conn) ? bt_conn_ref(conn) : NULL; /* NULL if it is being released */
+	if (!c) {
+		return;
+	}
+	if (bt_hci_get_conn_handle(c, &handle) == 0 &&
+	    (buf = bt_hci_cmd_alloc(K_MSEC(100))) != NULL) {
+		cp = net_buf_add(buf, sizeof(*cp));
+		cp->handle = sys_cpu_to_le16(handle);
+		if (bt_hci_cmd_send_sync(BT_HCI_OP_READ_RSSI, buf, &rsp) == 0) {
+			rp = (void *)rsp->data;
+			if (rp->status == 0 && rp->rssi != LR_RSSI_NONE) {
+				k = k_spin_lock(&lock);
+				st.rssi = rp->rssi;
+				st.rssi_ms = k_uptime_get();
+				k_spin_unlock(&lock, k);
+			}
+			net_buf_unref(rsp);
+		}
+	}
+	bt_conn_unref(c);
 }
 
 int lr_ble_start(void)

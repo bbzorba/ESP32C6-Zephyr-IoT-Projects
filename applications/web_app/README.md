@@ -145,6 +145,8 @@ purple = LAN scan running.
 | POST | `/api/node` | report from a client node |
 | GET | `/api/nodes` | latest report of every node |
 
+`living_room.rssi` (1.3.15+) is the dBm the hub receives the node with: HCI Read RSSI of the live link once a minute, else the RSSI of its last advertisement; 0 = unknown (nothing in the last 2 min). Same field in the MQTT state.
+`heap_pct` / `heap_peak_pct` (1.3.15+) are the system heap (k_malloc pool) in use now / at its peak since boot, `stack_min_free` / `stack_min_thread` the thread with the least unused stack (checked once a minute). The MQTT `hub` block carries `ram_pct` (= `heap_pct`) every minute. The linker's ~99 % RAM figure is the static reservation (stacks, buffer pools, heap arenas), not what is in use.
 `living_room.lux` is -1 (N/A) when the node has no / a failed light sensor (nRF sends 0xFFFFFFFF milli-lux; 1.3.14+), and 0 while the node is offline; the same in the MQTT state. N/A samples are left out of the 5-min lux history averages.
 
 

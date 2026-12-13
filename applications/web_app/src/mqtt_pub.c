@@ -92,8 +92,11 @@ static struct sockaddr_storage broker;
 static struct zsock_pollfd fds[1];
 static uint8_t rx_buf[256];
 static uint8_t tx_buf[512];
-static char payload[4 * 1400 + 512];
-static char hist_buf[10240];     /* history out, and our retained history in */
+/* One buffer for the state message, the history out and our retained history
+ * in: all three are used one after the other by this thread only (the event
+ * handler runs inside mqtt_input() here), so they share the RAM. */
+static char payload[16352];
+#define hist_buf payload
 static bool connected;
 static bool restore_pending;    /* subscribed to our own history, waiting for it */
 static bool unsubscribe_due;

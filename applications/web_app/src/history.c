@@ -6,6 +6,13 @@
  *   {"step":300,"end":<unix s>,"temp_c":[..],"humidity":[..],"pressure_hpa":[..],
  *    "co2_ppm":[..],"lux":[..],"soil1":[..],..,"soil6":[..]}
  *
+ * plus the Drone/Rover node (i.MX) as one character per bucket, oldest first:
+ *
+ *   "m7":"111100--..."      M7 (ArduPilot) 1 = responded the whole bucket,
+ *                           0 = not responding at least once, - = no report
+ *   "health":"1100----..."  ArduPilot sensor health 1 = healthy, 0 = unhealthy
+ *                           at least once, - = N/A (M7 silent or no report)
+ *
  * oldest value first, the last one for the bucket starting at "end", null
  * where there is no reading. soilN (living-room soil moisture %, sensor SN)
  * is left out when it has no reading in the 24 h, and so are the last soil
@@ -59,6 +66,12 @@ static const struct {
 /* 11 x 288 x 2 B = 6.3 KB in the otherwise unused 16 KB LP RAM: main RAM is
  * full. NOLOAD/no-init: advance_to() fills every slot with NONE on first use. */
 static int16_t slot[NSERIES][SLOTS] __attribute__((section(".rtc_noinit.history")));
+
+/* Drone/Rover node states, '1' / '0' / '-' per bucket (2 x 288 B, LP RAM too) */
+enum { ST_M7, ST_HEALTH, NSTATES };
+static const char *const state_key[NSTATES] = { "m7", "health" };
+static char st_slot[NSTATES][SLOTS] __attribute__((section(".rtc_noinit.history")));
+static uint8_t st_seen[NSTATES];        /* bucket being built: BIT(0) ok seen, BIT(1) bad seen */
 static uint32_t end_b;          /* bucket (Unix s / STEP_S) of the newest slot, 0 = none */
 static uint32_t cur_b;          /* bucket being averaged, 0 = none */
 static double sum[NSERIES];
@@ -81,12 +94,16 @@ static void advance_to(uint32_t b)
 				slot[s][i] = NONE;
 			}
 		}
+		memset(st_slot, '-', sizeof(st_slot));
 		end_b = b;
 		return;
 	}
 	for (uint32_t x = end_b + 1, n = 0; x <= b && n < SLOTS; x++, n++) {
 		for (int s = 0; s < NSERIES; s++) {
 			*at(s, x) = NONE;
+		}
+		for (int s = 0; s < NSTATES; s++) {
+			st_slot[s][x % SLOTS] = '-';
 		}
 	}
 	end_b = MAX(end_b, b);
@@ -101,6 +118,10 @@ static void finish_bucket(void)
 		*at(s, cur_b) = count[s] ? (int16_t)CLAMP(lround(v), INT16_MIN + 1, INT16_MAX) : NONE;
 		sum[s] = 0;
 		count[s] = 0;
+	}
+	for (int s = 0; s < NSTATES; s++) {
+		st_slot[s][cur_b % SLOTS] = (st_seen[s] & BIT(1)) ? '0' : (st_seen[s] & BIT(0)) ? '1' : '-';
+		st_seen[s] = 0;
 	}
 	dirty = true;
 }
@@ -126,6 +147,12 @@ void history_add(const struct readings *r)
 		count[TEMP]++;
 		count[HUM]++;
 		count[PRES]++;
+	}
+	if (r->m7_state >= 0) {
+		st_seen[ST_M7] |= r->m7_state ? BIT(0) : BIT(1);
+	}
+	if (r->health_state >= 0) {
+		st_seen[ST_HEALTH] |= r->health_state ? BIT(0) : BIT(1);
 	}
 	if (r->co2_state == 0) {
 		sum[CO2] += r->co2_ppm;
@@ -181,6 +208,16 @@ int history_encode(char *buf, size_t len)
 
 		for (int i = 0; i < SLOTS && !any; i++) {
 			any = slot[s][i] != NONE;
+		}
+		if (s == SOIL1) {
+			for (int k = 0; k < NSTATES && n + SLOTS + 16 < len; k++) {
+				n += snprintf(buf + n, len - n, ",\"%s\":\"", state_key[k]);
+				for (uint32_t b = end_b - SLOTS + 1, i = 0; i < SLOTS; b++, i++) {
+					buf[n++] = st_slot[k][b % SLOTS];
+				}
+				buf[n++] = '"';
+			}
+			start = n;
 		}
 		if (!any) {
 			continue; /* soil sensor without a reading in the 24 h */
@@ -282,6 +319,32 @@ void history_restore(char *json, size_t len)
 				p++;
 			}
 			i++;
+		}
+	}
+	for (int k = 0; k < NSTATES; k++) {
+		char key[16];
+		const char *p, *close;
+		uint32_t total;
+
+		snprintf(key, sizeof(key), "\"%s\":\"", state_key[k]);
+		p = strstr(json, key);
+		if (p == NULL) {
+			continue;
+		}
+		p += strlen(key);
+		close = strchr(p, '"');
+		if (close == NULL) {
+			continue;
+		}
+		total = close - p;
+		for (uint32_t i = 0; i < total; i++) {
+			uint32_t b = end - (total - 1 - i);
+			char *c = &st_slot[k][b % SLOTS];
+
+			if ((p[i] == '0' || p[i] == '1') && b + SLOTS > end_b && b <= end_b && *c == '-') {
+				*c = p[i];
+				filled++;
+			}
 		}
 	}
 	dirty = dirty || filled > 0;

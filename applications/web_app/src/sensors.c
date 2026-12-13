@@ -161,6 +161,7 @@ void sensors_sample(void)
 		r.lr_rssi = (lr.rssi != LR_RSSI_NONE && lr.rssi_ms != 0 &&
 			     k_uptime_get() - lr.rssi_ms < 120000) ? lr.rssi : 0;
 	}
+	nodes_rover_state(&r.m7_state, &r.health_state);
 
 	k_mutex_lock(&lock, K_FOREVER);
 	latest = r;

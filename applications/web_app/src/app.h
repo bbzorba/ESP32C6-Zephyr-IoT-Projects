@@ -85,6 +85,8 @@ struct readings {
 	uint8_t lr_moist_n;     /* soil sensors reported by the node (0 = none) */
 	uint8_t lr_moist[8];    /* percent 0..100, 255 = no reading */
 	int lr_rssi;            /* dBm the hub receives the node with, 0 = unknown (none in the last 2 min) */
+	int8_t m7_state;        /* Drone/Rover node (i.MX): M7 1 = responding, 0 = not, -1 = no report */
+	int8_t health_state;    /* ArduPilot sensor health: 1 = healthy, 0 = unhealthy, -1 = N/A */
 };
 
 void sensors_sample(void);
@@ -101,6 +103,9 @@ void sensors_get(struct readings *out);
 int nodes_report(char *json, size_t len);
 /* Encodes all nodes as JSON into buf. 0 or a negative error. */
 int nodes_encode(char *buf, size_t len);
+/* M7 and sensor health of the online node that reports "M7 online" (the
+ * i.MX Drone/Rover node): 1 / 0, or -1 when not known. */
+void nodes_rover_state(int8_t *m7, int8_t *health);
 
 /* --- ota.c: MCUboot image confirmation and firmware version --- */
 /* Called when the hub is online; confirms a trial image. */

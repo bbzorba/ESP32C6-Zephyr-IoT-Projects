@@ -117,6 +117,41 @@ int nodes_report(char *json, size_t len)
 	return 0;
 }
 
+static bool sensor_value(const struct node *n, const char *name, double *v)
+{
+	for (size_t i = 0; i < n->sensors_len; i++) {
+		if (strcmp(n->sensors[i].name, name) == 0) {
+			*v = n->sensors[i].value;
+			return true;
+		}
+	}
+	return false;
+}
+
+void nodes_rover_state(int8_t *m7, int8_t *health)
+{
+	uint32_t now = k_uptime_seconds();
+	double v;
+
+	*m7 = -1;
+	*health = -1;
+	k_mutex_lock(&lock, K_FOREVER);
+	for (size_t i = 0; i < table.nodes_len; i++) {
+		const struct node *n = &table.nodes[i];
+
+		if (now - n->last > CONFIG_APP_NODE_OFFLINE_S || !sensor_value(n, "M7 online", &v)) {
+			continue;
+		}
+		*m7 = v >= 0.5 ? 1 : 0;
+		/* sent only while the M7 answers: a mask of failing ArduPilot checks */
+		if (*m7 == 1 && sensor_value(n, "Sensors unhealthy", &v)) {
+			*health = v == 0.0 ? 1 : 0;
+		}
+		break;
+	}
+	k_mutex_unlock(&lock);
+}
+
 int nodes_encode(char *buf, size_t len)
 {
 	int ret;

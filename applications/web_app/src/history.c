@@ -1,10 +1,11 @@
 /*
  * The last 24 h of BME688 and SCD40 readings as 5-minute averages, for the retained
- * MQTT topic <prefix>/history that fills the live page's charts (the page
- * itself only keeps what a browser saw while it was open):
+ * MQTT topics <prefix>/history/<key> that fill the live page's charts (the page
+ * itself only keeps what a browser saw while it was open). One message per
+ * series keeps the MQTT buffer small (1.3.18+):
  *
- *   {"step":300,"end":<unix s>,"temp_c":[..],"humidity":[..],"pressure_hpa":[..],
- *    "co2_ppm":[..],"lux":[..],"soil1":[..],..,"soil6":[..]}
+ *   <prefix>/history/temp_c  {"step":300,"end":<unix s>,"temp_c":[..]}
+ *   keys: temp_c humidity pressure_hpa co2_ppm lux soil1..soil6 m7 health
  *
  * plus the Drone/Rover node (i.MX) as one character per bucket, oldest first:
  *
@@ -15,8 +16,7 @@
  *
  * oldest value first, the last one for the bucket starting at "end", null
  * where there is no reading. soilN (living-room soil moisture %, sensor SN)
- * is left out when it has no reading in the 24 h, and so are the last soil
- * series if the message would not fit the MQTT buffer. Buckets are aligned to Unix time, so nothing is
+ * is not sent when it has no reading in the 24 h. Buckets are aligned to Unix time, so nothing is
  * stored before the clock is synced (wallclock.c).
  *
  * The data lives in RAM. After a restart mqtt_pub.c reads the retained
@@ -192,64 +192,73 @@ static int put_value(char *buf, size_t len, int16_t v, int decimals)
 	return snprintf(buf, len, "%s%d.%0*d", v < 0 ? "-" : "", a / div, decimals, a % div);
 }
 
-int history_encode(char *buf, size_t len)
+int history_parts(void)
+{
+	return NSERIES + NSTATES;
+}
+
+const char *history_part_key(int part)
+{
+	return part < NSERIES ? series[part].key : state_key[part - NSERIES];
+}
+
+int history_encode_part(int part, char *buf, size_t len)
 {
 	size_t n;
 	int ret = -ENODATA;
 
 	k_mutex_lock(&lock, K_FOREVER);
-	if (end_b == 0) {
+	if (end_b == 0 || part < 0 || part >= NSERIES + NSTATES) {
 		goto out;
 	}
-	n = snprintf(buf, len, "{\"step\":%d,\"end\":%u", STEP_S, (unsigned int)(end_b * STEP_S));
-	for (int s = 0; s < NSERIES && n < len; s++) {
-		size_t start = n;
-		bool any = s < SOIL1;
+	n = snprintf(buf, len, "{\"step\":%d,\"end\":%u,\"%s\":", STEP_S,
+		     (unsigned int)(end_b * STEP_S), history_part_key(part));
+	if (part >= NSERIES) {
+		int k = part - NSERIES;
+
+		if (n + SLOTS + 4 > len) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		buf[n++] = '"';
+		for (uint32_t b = end_b - SLOTS + 1, i = 0; i < SLOTS; b++, i++) {
+			buf[n++] = st_slot[k][b % SLOTS];
+		}
+		buf[n++] = '"';
+	} else {
+		bool any = part < SOIL1;
 
 		for (int i = 0; i < SLOTS && !any; i++) {
-			any = slot[s][i] != NONE;
-		}
-		if (s == SOIL1) {
-			for (int k = 0; k < NSTATES && n + SLOTS + 16 < len; k++) {
-				n += snprintf(buf + n, len - n, ",\"%s\":\"", state_key[k]);
-				for (uint32_t b = end_b - SLOTS + 1, i = 0; i < SLOTS; b++, i++) {
-					buf[n++] = st_slot[k][b % SLOTS];
-				}
-				buf[n++] = '"';
-			}
-			start = n;
+			any = slot[part][i] != NONE;
 		}
 		if (!any) {
-			continue; /* soil sensor without a reading in the 24 h */
+			ret = 0; /* soil sensor without a reading in the 24 h: nothing to send */
+			goto out;
 		}
-		n += snprintf(buf + n, len - n, ",\"%s\":[", series[s].key);
+		buf[n++] = '[';
 		for (uint32_t b = end_b - SLOTS + 1, i = 0; i < SLOTS && n < len; b++, i++) {
 			if (i > 0) {
 				buf[n++] = ',';
 			}
-			n += put_value(buf + n, len - n, *at(s, b), series[s].decimals);
+			n += put_value(buf + n, len - n, *at(part, b), series[part].decimals);
 		}
-		if (n < len) {
-			buf[n++] = ']';
+		if (n + 3 > len) {
+			ret = -ENOMEM;
+			goto out;
 		}
-		if (s >= SOIL1 && n + 2 > len) {
-			/* optional series: drop it and the rest rather than the whole message */
-			LOG_WRN("history: no room for %s..soil6", series[s].key);
-			n = start;
-			break;
-		}
-	}
-	if (n + 2 > len) {
-		ret = -ENOMEM;
-		goto out;
+		buf[n++] = ']';
 	}
 	buf[n++] = '}';
 	buf[n] = '\0';
-	dirty = false;
 	ret = n;
 out:
 	k_mutex_unlock(&lock);
 	return ret;
+}
+
+void history_sent(void)
+{
+	dirty = false;
 }
 
 /* Value of "key":<number> in json, 0 if missing */

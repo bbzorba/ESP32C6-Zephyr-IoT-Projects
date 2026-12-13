@@ -166,7 +166,7 @@ no change on the hub or the website. Example client:
 | Topic | Content |
 |---|---|
 | `bbzorba/home-hub/v1/state` | hub, BME688, SCD40 CO₂ (`env.co2_ok`, `env.co2_ppm`), all nodes (JSON), every 60 s (`CONFIG_APP_MQTT_STATE_INTERVAL_S`) |
-| `bbzorba/home-hub/v1/history` | last 24 h as 5-minute averages (temperature, humidity, pressure, CO₂, living-room lux (N/A samples skipped), soil moisture `soil1`..`soil6` for sensors with a reading; 1.3.12+), plus the Drone/Rover (i.MX) node as strings with one character per 5 min (1.3.17+): `m7` (`1` M7 responding, `0` not responding at least once, `-` no report) and `health` (`1` ArduPilot sensors healthy, `0` unhealthy, `-` N/A); after each 5 min; read back after a restart. Kept in LP RAM (main RAM is full); sent from the 16 KB MQTT buffer shared with the state message |
+| `bbzorba/home-hub/v1/history/<key>` | last 24 h as 5-minute values, **one retained message per series** (1.3.18+; before: one `history` message, now deleted): `{"step":300,"end":<unix s>,"<key>":[...]}` for `temp_c` `humidity` `pressure_hpa` `co2_ppm` `lux` `soil1`..`soil6` (sent once the sensor had a reading in the 24 h), and `m7` / `health` strings with one character per 5 min (`1` OK, `0` not OK at least once, `-` no data; Drone/Rover node). Published after each 5 min; read back after a restart. Kept in LP RAM; each part ≤ 1.8 KB, so the MQTT buffer is 6 KB |
 | `bbzorba/home-hub/v1/status` | `online` (again every minute); last will `offline` |
 
 `hub.reset` is why the chip last restarted (`power-on`, `brownout`,

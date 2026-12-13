@@ -143,8 +143,13 @@ uint32_t wallclock_unix(uint32_t uptime_s);
 void history_add(const struct readings *r);
 /* True when a bucket was completed or restored since the last encode. */
 bool history_due(void);
-/* Encodes the history message into buf. Length, or a negative error. */
-int history_encode(char *buf, size_t len);
+/* History as one retained message per series, <prefix>/history/<key>:
+ * history_encode_part() returns the length, 0 = nothing to send for this
+ * part, or a negative error. history_sent() after all parts went out. */
+int history_parts(void);
+const char *history_part_key(int part);
+int history_encode_part(int part, char *buf, size_t len);
+void history_sent(void);
 /* Merges a retained history message (json[len] must be writable). */
 void history_restore(char *json, size_t len);
 

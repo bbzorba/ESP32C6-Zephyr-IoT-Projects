@@ -43,7 +43,8 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 
 #define TOPIC_STATE   CONFIG_APP_MQTT_TOPIC_PREFIX "/state"
 #define TOPIC_STATUS  CONFIG_APP_MQTT_TOPIC_PREFIX "/status"
-#define TOPIC_HISTORY CONFIG_APP_MQTT_TOPIC_PREFIX "/history"
+#define TOPIC_HISTORY CONFIG_APP_MQTT_TOPIC_PREFIX "/history"  /* up to 1.3.17: one message */
+#define TOPIC_HIST_ALL CONFIG_APP_MQTT_TOPIC_PREFIX "/history/+" /* 1.3.18+: one per series */
 #define RETRY_AFTER   K_SECONDS(30)
 #define CONNACK_WAIT_MS 5000
 /* "online" again every minute: after a quick replug the broker can fire the
@@ -92,10 +93,11 @@ static struct sockaddr_storage broker;
 static struct zsock_pollfd fds[1];
 static uint8_t rx_buf[256];
 static uint8_t tx_buf[512];
-/* One buffer for the state message, the history out and our retained history
- * in: all three are used one after the other by this thread only (the event
- * handler runs inside mqtt_input() here), so they share the RAM. */
-static char payload[16352];
+/* One buffer for the state message, the history parts out and our retained
+ * history parts in: used one after the other by this thread only (the event
+ * handler runs inside mqtt_input() here), so they share the RAM. The largest
+ * is the state message with 4 nodes; a history part is at most ~1.8 KB. */
+static char payload[4 * 1400 + 512];
 #define hist_buf payload
 static bool connected;
 static bool restore_pending;    /* subscribed to our own history, waiting for it */
@@ -105,8 +107,10 @@ static atomic_t last_ok_s;      /* uptime of the last good state publish, 0 = no
 static int64_t state_sent_ms;   /* k_uptime_get() of the last state publish */
 static bool state_sent;         /* false = publish on the next tick */
 
+static bool legacy_cleared;     /* old single /history message deleted from the broker */
+
 static struct mqtt_topic history_topic = {
-	.topic = { .utf8 = (uint8_t *)TOPIC_HISTORY, .size = sizeof(TOPIC_HISTORY) - 1 },
+	.topic = { .utf8 = (uint8_t *)TOPIC_HIST_ALL, .size = sizeof(TOPIC_HIST_ALL) - 1 },
 	.qos = MQTT_QOS_0_AT_MOST_ONCE,
 };
 static struct mqtt_subscription_list history_sub = { .list = &history_topic, .list_count = 1 };
@@ -149,8 +153,9 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 		connected = false;
 		break;
 	case MQTT_EVT_PUBLISH: {
-		/* Only <prefix>/history is subscribed: our own retained copy,
-		 * read once after connecting to refill the charts after a restart
+		/* Only <prefix>/history/+ is subscribed: our own retained parts,
+		 * read once after connecting to refill the charts after a restart.
+		 * They arrive as one burst; we unsubscribe on the next publish tick.
 		 */
 		size_t len = evt->param.publish.message.payload.len;
 
@@ -170,7 +175,6 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 				len -= n;
 			}
 		}
-		restore_pending = false;
 		unsubscribe_due = true;
 		break;
 	}
@@ -441,15 +445,30 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 				if (ret) {
 					LOG_WRN("Publish failed (%d)", ret);
 				} else if (history_due()) {
-					/* A 5-minute bucket is complete */
-					ret = history_encode(hist_buf, sizeof(hist_buf));
-					ret = ret > 0 ? publish(TOPIC_HISTORY, hist_buf, ret) : ret;
+					/* A 5-minute bucket is complete: one message per series */
+					char topic[sizeof(TOPIC_HISTORY) + 16];
+
+					for (int i = 0; i < history_parts() && ret == 0; i++) {
+						int n = history_encode_part(i, hist_buf, sizeof(hist_buf));
+
+						snprintf(topic, sizeof(topic), "%s/%s", TOPIC_HISTORY,
+							 history_part_key(i));
+						ret = n > 0 ? publish(topic, hist_buf, n) : (n == 0 ? 0 : n);
+					}
+					if (ret == 0 && !legacy_cleared) {
+						/* empty retained message = delete the old single history */
+						ret = publish(TOPIC_HISTORY, "", 0);
+						legacy_cleared = ret == 0;
+					}
 					if (ret) {
 						LOG_WRN("History publish failed (%d)", ret);
+					} else {
+						history_sent();
 					}
 				}
 				if (unsubscribe_due) {
 					unsubscribe_due = false;
+					restore_pending = false;
 					history_sub.message_id = sys_rand16_get();
 					(void)mqtt_unsubscribe(&client, &history_sub);
 				}

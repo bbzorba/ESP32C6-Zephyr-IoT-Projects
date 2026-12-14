@@ -10,7 +10,7 @@ Brief overview of the whole home sensing system. Hub firmware internals:
 |---|---|---|---|---|---|
 | Home Hub | ESP32-C6 DevKitC, Zephyr + MCUboot | Collects, serves, publishes | BME688, SCD40 (Bedroom, I2C0 GPIO6/7), die temp | — | ESP32C6-Zephyr-IoT-Projects `applications/web_app` |
 | Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s (basak-plant-world 1.3.2: wired S2 Money Tree, S3 Peace Lily, S4 Monstera (mask 0x0E), S1 Snake Plant not wired (N/A); no console/logging in deployed builds (debug.conf); hub reads the link RSSI once a minute (living_room.rssi). 1.3.1: (light sensor missing -> lux sentinel 0xFFFFFFFF; hub reports lux -1 = N/A; per-header moisture calibration; was ble_plant_tracker): `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world` (branch `ble-plant-tracker`) |
-| i.MX node (Drone/Rover) | NXP FRDM i.MX 8M Plus, Linux + ArduPilot on the M7 | Reports board metrics and MAVLink values (M7 online, GPS fix/satellites, altitude, attitude, battery, sensor health) | CPU temp, Wi-Fi, M7 via RPMsg | HTTP POST `/api/node` every 60 s, `X-Hub-Token` (16 sensors max); hub keeps a 24 h M7/health history (1.3.17+) | Python `/usr/bin/home_hub_node` on the board |
+| i.MX node (Drone/Rover) | NXP FRDM i.MX 8M Plus, Linux + ArduPilot on the M7 | Reports board metrics and MAVLink values (M7 online, GPS fix/satellites, altitude, attitude, battery, sensor health) | CPU temp, Wi-Fi, M7 via RPMsg | **Direct MQTT (since 2026-12-14):** publishes itself to broker.hivemq.com:8883 (TLS) `rover/state` every 60 s (~45 values), `rover/history` (24 h M7/health strips) every 5 min, `rover/status` online/LWT; the website prefers it. **Still also** HTTP POST `/api/node` every 60 s, `X-Hub-Token` (16 sensors max), hub keeps a 24 h M7/health history (1.3.17+); redundant now, to be dropped in hub fw 1.3.19 | Python `/usr/bin/home_hub_node` (systemd `home-hub-node`, Yocto image, imx-yocto-bsp `apps/home_hub_node`) |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 
 ## Block diagram
@@ -21,13 +21,14 @@ flowchart LR
         BME["BME688 + SCD40<br/>(Bedroom)"] -- I2C0 --> HUB["ESP32-C6 Home Hub<br/>HTTP :80 · BLE central · MQTT client"]
         TSL["TSL2591 + 6x HW390 soil<br/>(ADS1115 for S2-S5)<br/>(Living room)"] -- "I2C22 / SAADC" --> NRF["nRF54L15 node<br/>BLE peripheral"]
         NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux + moisture" --> HUB
-        IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token" --> HUB
+        IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token (legacy relay)" --> HUB
         LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
         PC["Dev PC (WSL)"] -- "POST /api/ota/open + token,<br/>then mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
         PC -- "J-Link USB<br/>BLE SMP OTA (passkey-paired, Windows)" --> NRF
         PHONE["Phone<br/>nRF Connect Device Manager"] -- "BLE SMP OTA<br/>(passkey-paired)" --> NRF
     end
     HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
+    IMX -- "MQTT over TLS :8883<br/>rover/state 60 s · rover/history 5 min · rover/status" --> BRK
     BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Hub · 24 h charts"]
 ```
 
@@ -56,6 +57,23 @@ flowchart TD
     end
 ```
 
+## Activity diagram (i.MX node, `home-hub-node`, every second)
+
+```mermaid
+flowchart TD
+    A([Loop, 1 s]) --> B[Read MAVLink from bbz-mavlink-bridge 127.0.0.1:5760<br/>ArduPilot on the M7 via RPMsg]
+    B --> C{every 5 s, clock NTP-synced?}
+    C -- yes --> D[History sample: M7 answered? SYS_STATUS healthy?<br/>new 5-min slot: save history.json, mark history due]
+    C -- no --> E
+    D --> E{MQTT connected?<br/>paho thread reconnects 1..120 s}
+    E -- yes --> F[rover/state if 60 s passed or just connected<br/>rover/history if due · all retained, QoS 1]
+    E -- no --> G
+    F --> G{60 s report due and HUB_TOKEN set?}
+    G -- yes --> H[POST /api/node to the hub, legacy relay]
+    G -- no --> A
+    H --> A
+```
+
 ## Intervals and offline rule (fw 1.3.11)
 
 | What | Value | Where |
@@ -67,6 +85,8 @@ flowchart TD
 | Node offline (living_room.online, `/api/nodes` online) | after 90 s without data; a BLE link silent 90 s is dropped and re-scanned | `CONFIG_APP_NODE_OFFLINE_S` |
 | Live page: hub offline / living-room stale | after 90 s without a state message | `OFFLINE_S` in my_website `static/live.js` |
 | Reboot if online but no state published | 15 min | `MQTT_STALL_S` (main.c) |
+| i.MX `rover/state` / `rover/history` | 60 s / every 5-min slot (both at once after a connect) | `STATE_S` in `/etc/default/home-hub-node` |
+| Live page: i.MX node offline (own topic) | `ts` 150 s old | `currentRover()` in `static/live.js` |
 
 The hub stays awake (mains-powered): HTTP API, BLE central and Wi-Fi stay responsive.
 

@@ -96,10 +96,18 @@ browser being open. The message is ~8.5 KB with one sensor (buffer 10240 B, ~0.9
 sensor): with more than ~2 extra sensors the last soil series are left out (log warning)
 until the MQTT/TLS buffers grow.
 
-## i.MX 8M Plus node — `NXP-imx8MPlus-applications/home_hub_node`
+## i.MX 8M Plus node — imx-yocto-bsp `apps/home_hub_node`
 
-`make` (cross-build), `make deploy` (copy to the board), systemd unit
-`home-hub-node.service` with `HUB_HOST` and `HUB_TOKEN` (= hub API token).
+Python service `home-hub-node`, part of the Yocto image (`meta-bbz/recipes-bbz/home-hub-node`,
+enabled at boot; RDEPENDS python3-paho-mqtt + ca-certificates). Since 2026-12-14 it publishes
+**directly to MQTT** (broker.hivemq.com:8883, TLS, system CA store): `bbzorba/home-hub/v1/rover/state`
+(60 s), `rover/history` (5 min), `rover/status` (online / last will offline), all retained. It still
+POSTs `/api/node` to the hub while `HUB_TOKEN` is set (`/etc/default/home-hub-node`, 0600; baked in
+from `BBZ_HUB_TOKEN` in the git-ignored `build-wayland/conf/site.conf`). Spec:
+imx-yocto-bsp `docs/IMX_NODE_PROTOCOL.md` section 5. Build/deploy: imx-yocto-bsp
+`docs/unified_UAV_architecture_docs/SOFTWARE_DEPLOYMENT.md` section 6b.
+Check: subscribe to `bbzorba/home-hub/v1/rover/#`; the live page's Drone/Rover tab and the Hub
+topology's i.MX -> broker "MQTT" link turn live.
 
 ## Website — `bbzorba.github.io`
 

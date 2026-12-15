@@ -1,6 +1,10 @@
 # Deployment: build, flash, debug
 
-All commands run in WSL from the repo root. Secrets (Wi-Fi password, API
+All commands run in WSL from the repo root. Workspace (since 2026-12-15, WSL ext4, user `bbzorba`):
+`/home/bbzorba/work/ESP32/ESP32C6-Zephyr-IoT-Projects` (moved from `F:\dev\ESP32\...`; Windows view:
+`\\wsl.localhost\Ubuntu\home\bbzorba\work\...`). Nested west repos use `core.autocrlf=input` (CRLF files
+from the old Windows checkout). The Zephyr SDK is in `/root/zephyr-sdk-0.17.3`, so builds run as root with
+`BUILD_DIR=/root/build/web_app` (or move the SDK to build as `bbzorba`). Secrets (Wi-Fi password, API
 token, MQTT credentials) live in git-ignored `wifi.conf`; the signing key in
 `/root/.secrets/esp32-hub/hub-signing-key.pem` (ext4, mode 600; the Makefile
 uses it by default, override with `SIGN_KEY=` or git-ignored `local.mk`). System overview: [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md).

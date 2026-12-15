@@ -2,6 +2,7 @@
 
 Brief overview of the whole home sensing system. Hub firmware internals:
 [ARCHITECTURE.md](ARCHITECTURE.md). Build/flash/debug: [DEPLOYMENT.md](DEPLOYMENT.md).
+Workspace: WSL `/home/bbzorba/work/ESP32/ESP32C6-Zephyr-IoT-Projects` (moved from `F:\dev` on 2026-12-15).
 **Keep this file up to date when a node, sensor or link is added or changed.**
 
 ## Nodes

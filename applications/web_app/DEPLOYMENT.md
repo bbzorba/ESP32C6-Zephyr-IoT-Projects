@@ -56,31 +56,40 @@ The J-Link is attached to Windows, so the `-win` targets call the Windows tools.
 | Step | Command |
 |---|---|
 | Setup | `make setup` |
-| Build | `make build APP=basak-plant-world` |
-| Flash | `make flash-win APP=basak-plant-world` |
+| Build | `make build APP=basak-plant-world-BLE` |
+| Flash | `make flash-win APP=basak-plant-world-BLE` |
 | Serial log (COM24) | `make monitor-win` |
 | BLE test from PC | `make ble-test` |
-| Debug | `make debug APP=basak-plant-world` |
-| OTA over BLE (PC) | bump `applications/basak-plant-world/VERSION`, `make build APP=basak-plant-world`, `make ota-win APP=basak-plant-world` |
-| OTA check / pairing | `make ota-win APP=basak-plant-world OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
+| Debug | `make debug APP=basak-plant-world-BLE` |
+| OTA over BLE (PC) | bump `applications/basak-plant-world-BLE/VERSION`, `make build APP=basak-plant-world-BLE`, `make ota-win APP=basak-plant-world-BLE` |
+| OTA check / pairing | `make ota-win APP=basak-plant-world-BLE OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
 
 Firmware updates (details: nRF repo README, "Firmware updates over BLE"):
 MCUboot (sysbuild, swap using move, ED25519) + mcumgr SMP over BLE (image + os
 groups). `make flash-win` now erases 0x0-0x174000 (bonds kept) and writes MCUboot + the signed app.
 Signing key `/root/.secrets/nrf-node/node-signing-key.pem` (600; its own key,
-not the hub's), backup in the nRF repo's git-ignored `applications/basak-plant-world/keys/`;
+not the hub's), backup in the nRF repo's git-ignored `applications/basak-plant-world-BLE/keys/`;
 override with `SIGN_KEY=` in the git-ignored `local.mk`.
 The SMP characteristic needs an authenticated link: pair with LESC passkey
-entry, passkey in the git-ignored `applications/basak-plant-world/passkey.conf`
+entry, passkey in the git-ignored `applications/basak-plant-world-BLE/passkey.conf`
 (template `passkey.conf.example`). The hub's sensor characteristics are
 unchanged (encrypted, Just Works), and the node accepts 2 connections, so the
 hub stays connected during an update. A new image confirms itself once BLE is up;
 otherwise (120 s trial timer, 30 s watchdog) it resets and MCUboot rolls back.
 Phone: *nRF Connect Device Manager* -> `living-room-node` -> Image -> Firmware
-Upgrade with `build/basak-plant-world/zephyr/zephyr.signed.bin`, mode "Test and
+Upgrade with `build/basak-plant-world-BLE/zephyr/zephyr.signed.bin`, mode "Test and
 confirm", enter the passkey when asked.
 Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`
 (backups in `.claude-notes/backup-nrf54l15-*`).
+
+### Living-room node, Wi-Fi variant (planned, not deployed)
+
+`applications/basak-plant-world-WiFi` (nRF repo, 1.4.0): same sensors, no BLE; the node (nRF54L15 DK + nRF7002 EB II
+shield, sensor I2C on I2C21 P1.08/P1.09, S6 on P1.12) joins the Wi-Fi and publishes straight to the MQTT broker over
+TLS 1.2 (`bbzorba/home-hub/v1/living_room/status` retained online + Last Will offline, `.../living_room/state` retained
+JSON every 60 s), so the hub's BLE central is no longer needed for it. Builds, **untested on hardware** (EB II not
+bought yet). Setup: copy `wifi.conf.example` to the git-ignored `wifi.conf`, `make build APP=basak-plant-world-WiFi`,
+update over USB with `make flash` (no OTA over Wi-Fi). Details: that app's README.
 
 DK supply: VDD must be 3.3 V for the TSL2591 (board default 1.8 V). Set without
 a GUI with `nrfutil device x-execute-batch` (board-controller SMP group 64),
@@ -88,7 +97,7 @@ writing the full default pin map plus `[1,3300]`; see `.claude-notes/NOTES.md`.
 Never write `[255,false]` alone: it disconnects the on-board debugger.
 Wire the TSL2591 VIN to a plain VDD header pin (VDD:IO gives it no power; 3Vo is
 an output). The boot log scans I2C22 and should show `answers at 0x29`.
-Soil moisture (6x HW390, basak-plant-world 1.3.0, per-header dry/wet calibration from the nRF repo's moisture_calibration app): all VCC on DK VDD (always on), GND on GND.
+Soil moisture (6x HW390, basak-plant-world-BLE 1.3.0, per-header dry/wet calibration from the nRF repo's moisture_calibration app): all VCC on DK VDD (always on), GND on GND.
 S1 AOUT P1.13 (AIN6), S6 AOUT P1.06 (AIN2; uart20 RTS/CTS removed, VCOM flow control off),
 S2-S5 AOUT on ADS1115 AIN0-3 (I2C22, ADDR to GND = 0x48, shared with the TSL2591).
 Do not use P1.07 (CTS) or P1.14 (LED3). Each AOUT has a 1 MOhm pull-down on the shield:

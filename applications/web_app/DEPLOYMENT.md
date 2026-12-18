@@ -84,11 +84,12 @@ Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`
 
 ### Living-room node, Wi-Fi variant (planned, not deployed)
 
-`applications/basak-plant-world-WiFi` (nRF repo, 1.4.0): same sensors, no BLE; the node (nRF54L15 DK + nRF7002 EB II
-shield, sensor I2C on I2C21 P1.08/P1.09, S6 on P1.12) joins the Wi-Fi and publishes straight to the MQTT broker over
-TLS 1.2 (`bbzorba/home-hub/v1/living_room/status` retained online + Last Will offline, `.../living_room/state` retained
-JSON every 60 s), so the hub's BLE central is no longer needed for it. Builds, **untested on hardware** (EB II not
-bought yet). Setup: copy `wifi.conf.example` to the git-ignored `wifi.conf`, `make build APP=basak-plant-world-WiFi`,
+`applications/basak-plant-world-WiFi` (nRF repo, 1.5.0): same sensors, no BLE; the node (nRF54L15 DK + ESP-01S, an
+ESP8266 running Espressif AT firmware 1.7.x over UART 115200: TX P2.08, RX P2.10, RST P2.06; sensors on the v2.3 wiring
+I2C22 P1.12/P1.11) joins the Wi-Fi and publishes straight to the MQTT broker over
+TLS 1.2 (TLS terminates on the nRF54L15, the ESP8266 only carries TCP) (`bbzorba/home-hub/v1/living_room/status` retained online + Last Will offline, `.../living_room/state` retained
+JSON every 60 s), so the hub's BLE central is no longer needed for it. Builds, **untested on hardware** (ESP-01S not
+connected yet; it needs AT firmware >= 1.7, see the app README). Setup: copy `wifi.conf.example` to the git-ignored `wifi.conf`, `make build APP=basak-plant-world-WiFi`,
 update over USB with `make flash` (no OTA over Wi-Fi). Details: that app's README.
 
 DK supply: VDD must be 3.3 V for the TSL2591 (board default 1.8 V). Set without

@@ -323,6 +323,27 @@ static int img_upload(uint32_t off, const uint8_t *data, size_t len, uint32_t *n
 
 /* ---------------------------------------------------------------- state */
 
+/* The sensor link may drop and come back during an update (weak signal): wait
+ * for it, subscribe to the SMP notifications again and restore the fast
+ * parameters. The node keeps its upload offset, so the transfer resumes.
+ */
+static int ensure_link(void)
+{
+	static uint32_t gen;
+
+	for (int i = 0; i < 60 && !lr_ble_smp_available(); i++) {
+		k_sleep(K_MSEC(500));
+	}
+	if (!lr_ble_smp_available() || lr_ble_smp_open(&s.mtu)) {
+		return -ENOTCONN;
+	}
+	if (gen != lr_ble_conn_gen()) {
+		gen = lr_ble_conn_gen();
+		(void)lr_ble_set_fast(true);
+	}
+	return 0;
+}
+
 static void fail(int err)
 {
 	s.state = N_FAILED;
@@ -370,6 +391,20 @@ int node_ota_begin(uint32_t size, const uint8_t *sha, size_t sha_len)
 	}
 	if (err) {
 		goto out;
+	}
+	/* Fast link first: at the sensor link's 500 ms interval / latency 3 the
+	 * GATT setup alone takes longer than the timeouts. The update needs a few
+	 * connection events to take effect.
+	 */
+	(void)lr_ble_set_fast(true);
+	for (int i = 0; i < 48; i++) {
+		uint16_t ci, lat, to;
+		int pe;
+
+		if (lr_ble_link_info(&ci, &lat, &to, &pe) == 0 && ci <= 80 && lat == 0) {
+			break;
+		}
+		k_sleep(K_MSEC(250));
 	}
 	err = lr_ble_smp_open(&s.mtu);
 	if (err == 0) {
@@ -428,7 +463,7 @@ int node_ota_chunk(uint32_t off, const uint8_t *data, size_t len, uint32_t *next
 		err = -ESPIPE;  /* PC resumes from *next */
 		goto out;
 	}
-	err = lr_ble_smp_available() ? 0 : -ENOTCONN;
+	err = ensure_link();
 	if (err == 0) {
 		err = img_upload(off, data, len, &n_off);
 	}
@@ -442,8 +477,6 @@ int node_ota_chunk(uint32_t off, const uint8_t *data, size_t len, uint32_t *next
 	}
 	if (err == 0 || err == -ESPIPE) {
 		touch();
-	} else if (err == -ENOTCONN) {
-		fail(err);
 	}
 out:
 	k_mutex_unlock(&lock);
@@ -460,7 +493,10 @@ int node_ota_finish(void)
 		err = -EBUSY;
 		goto out;
 	}
-	err = lr_ble_smp_available() ? img_state_read(&r) : -ENOTCONN;
+	err = ensure_link();
+	if (err == 0) {
+		err = img_state_read(&r);
+	}
 	if (err) {
 		goto out;
 	}

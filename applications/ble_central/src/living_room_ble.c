@@ -16,6 +16,9 @@
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/settings/settings.h>
+#if defined(CONFIG_APP_BLE_TX_PWR_DBM) && CONFIG_APP_BLE_TX_PWR_DBM != 3
+#include <esp_bt.h> /* esp_ble_tx_power_set (Espressif controller) */
+#endif
 
 #include "living_room_ble.h"
 
@@ -37,8 +40,11 @@ static volatile bool want_auth;
  * level 2 links). 400-500 ms interval, latency 3, 8 s supervision timeout.
  */
 #define LR_PARAM_LOW  BT_LE_CONN_PARAM(320, 400, 3, 800)
-/* Firmware update: 15-30 ms, no latency */
-#define LR_PARAM_FAST BT_LE_CONN_PARAM(12, 24, 0, 400)
+/* Firmware update: 60-100 ms, no latency, 10 s supervision timeout. Faster
+ * (30 ms / 4 s) did not upload faster (about 1.4 KiB/s either way, limited by
+ * the stop-and-wait chunks) but dropped the weak (-90 dBm) link once.
+ */
+#define LR_PARAM_FAST BT_LE_CONN_PARAM(48, 80, 0, 1000)
 #define LR_PARAM_DELAY K_SECONDS(10)
 
 #if defined(CONFIG_APP_NODE_OFFLINE_S)
@@ -69,6 +75,7 @@ static int subscribed, subscribe_expected;
 static struct k_work scan_work;
 static struct k_work_delayable check_work;
 static struct k_work_delayable param_work;
+static uint32_t conn_gen;
 
 /* SMP client state (lr_ble_smp_*) */
 static uint16_t smp_handle;
@@ -337,6 +344,7 @@ static void connected(struct bt_conn *c, uint8_t err)
 		k_work_submit(&scan_work);
 		return;
 	}
+	conn_gen++;
 	LOG_INF("Connected, requesting encryption");
 	err = bt_conn_set_security(c, want_auth ? BT_SECURITY_L4 : BT_SECURITY_L2);
 	if (err) {
@@ -439,6 +447,12 @@ static struct bt_conn_auth_cb auth_cb = {
 
 static int last_param_err;
 
+uint32_t lr_ble_conn_gen(void)
+{
+	return conn_gen;
+}
+static volatile bool fast_mode;
+
 int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, int *param_err)
 {
 	struct bt_conn_info info;
@@ -455,7 +469,7 @@ int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, i
 
 static void param_fn(struct k_work *w)
 {
-	if (conn && st.connected) {
+	if (conn && st.connected && !fast_mode) {
 		int err = bt_conn_le_param_update(conn, LR_PARAM_LOW);
 
 		last_param_err = err;
@@ -503,7 +517,7 @@ int lr_ble_smp_open(uint16_t *mtu)
 		k_sem_reset(&mtu_sem);
 		err = bt_gatt_exchange_mtu(c, &mtu_params);
 		if (err == 0) {
-			k_sem_take(&mtu_sem, K_SECONDS(5));
+			k_sem_take(&mtu_sem, K_SECONDS(10));
 		}
 		mtu_done = true; /* -EALREADY etc.: the MTU is what it is */
 		err = 0;
@@ -522,7 +536,7 @@ int lr_ble_smp_open(uint16_t *mtu)
 		smp_sub_err = -ETIMEDOUT;
 		err = bt_gatt_subscribe(c, &sub_smp);
 		if (err == 0) {
-			k_sem_take(&smp_sub_sem, K_SECONDS(5));
+			k_sem_take(&smp_sub_sem, K_SECONDS(10));
 			err = smp_sub_err;
 		}
 		if (err == 0) {
@@ -627,9 +641,11 @@ int lr_ble_auth_enable(bool on, int wait_s)
 
 int lr_ble_set_fast(bool fast)
 {
+	fast_mode = fast;
 	if (!conn || !st.connected) {
 		return -ENOTCONN;
 	}
+	fast_mode = fast;
 	int err = bt_conn_le_param_update(conn, fast ? LR_PARAM_FAST : LR_PARAM_LOW);
 
 	last_param_err = err;
@@ -711,6 +727,17 @@ int lr_ble_start(void)
 	if (IS_ENABLED(CONFIG_BT_SETTINGS)) {
 		settings_load();
 	}
+#if defined(CONFIG_APP_BLE_TX_PWR_DBM) && CONFIG_APP_BLE_TX_PWR_DBM != 3
+	{
+		/* esp_power_level_t index: 0 dBm = 8, then +3 dBm per step */
+		esp_power_level_t lvl = ESP_PWR_LVL_N0 + CONFIG_APP_BLE_TX_PWR_DBM / 3;
+		esp_err_t e1 = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, lvl);
+		esp_err_t e2 = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN, lvl);
+		esp_err_t e3 = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_CONN_HDL0, lvl);
+
+		LOG_INF("BLE TX power %d dBm (%d %d %d)", CONFIG_APP_BLE_TX_PWR_DBM, e1, e2, e3);
+	}
+#endif
 	k_work_submit(&scan_work);
 	k_work_reschedule(&check_work, LR_CHECK_TICK);
 	return 0;

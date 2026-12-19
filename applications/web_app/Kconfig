@@ -124,6 +124,14 @@ config APP_NODE_PASSKEY
 	  update relay (POST /api/node-ota/*, src/node_ota.c). 0: Just Works,
 	  no relay. Set it in wifi.conf (git-ignored), never here.
 
+config APP_BLE_TX_PWR_DBM
+	int "Hub BLE radio TX power (dBm: 0, 3, 6, 9, 12)"
+	default 3
+	range 0 12
+	help
+	  ESP32-C6 controller default is +3 dBm (nothing is changed at 3). Applied to scanning, connection
+	  initiation and the node link after bt_enable (living_room_ble.c).
+
 config APP_NODE_OTA_IDLE_S
 	int "Node update: abort when no chunk arrives for this long (seconds)"
 	default 60

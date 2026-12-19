@@ -96,6 +96,10 @@ hub tries Just Works once, is refused and switches to the passkey by itself (nod
 verified). **Do not make the passkey pairing the boot-time default**: that variant (hub 1.3.19 first build)
 never came online and MCUboot rolled it back (cause not found; no hub serial available).
 `GET /api/node-ota/status` also shows the BLE link parameters (`ci` x1.25 ms, `lat`, `to` x10 ms, `perr`).
+Link tuning results (30-minute windows, hub RSSI of the node; details in the node's README): node TX +8 dBm
+-90 -> -82.5 dBm (kept); hub TX +9 dBm no gain (reverted, `CONFIG_APP_BLE_TX_PWR_DBM`, default 3 = controller default).
+The hub sets the sensor link's connection parameters itself (`LR_PARAM_LOW` 500 ms / latency 3 / 8 s timeout, and
+`LR_PARAM_FAST` 60-100 ms / 10 s during a node update; 30 ms / 4 s dropped the weak link once and was not faster).
 Rollback files: `.claude-notes/rollback-web_app-1.3.18.signed.bin` (hub), `rollback-basak-plant-world-1.3.2.signed.bin` (node).
 
 Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`

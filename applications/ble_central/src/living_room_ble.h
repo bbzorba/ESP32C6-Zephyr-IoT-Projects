@@ -68,7 +68,9 @@ int lr_ble_auth_enable(bool on, int wait_s);
  * units) and the last result of a parameter update request. -ENOTCONN if down.
  */
 int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, int *param_err);
-/* Fast (15-30 ms, no latency) or normal low-power connection parameters */
+/* Counts connections to the node (changes when the link was re-established) */
+uint32_t lr_ble_conn_gen(void);
+/* Fast (60-100 ms, no latency) or normal low-power connection parameters */
 int lr_ble_set_fast(bool fast);
 
 #endif

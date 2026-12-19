@@ -72,6 +72,19 @@ void ota_window_open(void)
 	LOG_INF("OTA window open for %d s", CONFIG_APP_OTA_WINDOW_S);
 }
 
+bool ota_window_active(void)
+{
+	return (atomic_val_t)k_uptime_seconds() < atomic_get(&window_until_s);
+}
+
+void ota_window_extend(void)
+{
+	if (ota_window_active()) {
+		atomic_set(&window_until_s,
+			   (atomic_val_t)k_uptime_seconds() + CONFIG_APP_OTA_WINDOW_S);
+	}
+}
+
 static enum mgmt_cb_return smp_gate(uint32_t event, enum mgmt_cb_return prev_status,
 				    int32_t *rc, uint16_t *group, bool *abort_more, void *data,
 				    size_t data_size)

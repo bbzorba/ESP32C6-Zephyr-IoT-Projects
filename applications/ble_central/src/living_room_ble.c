@@ -21,6 +21,26 @@
 
 LOG_MODULE_REGISTER(lr_ble, LOG_LEVEL_INF);
 
+/* Node passkey (web_app, wifi.conf). The sensor link stays Just Works (LESC,
+ * encrypted, level 2). Only for a node firmware update (web_app/src/node_ota.c)
+ * lr_ble_auth_enable() re-pairs with passkey entry (level 4) so the node's
+ * mcumgr SMP characteristic may be used, and switches back afterwards.
+ * 0/unset: no update relay.
+ */
+#if defined(CONFIG_APP_NODE_PASSKEY) && CONFIG_APP_NODE_PASSKEY > 0
+#define LR_USE_PASSKEY 1
+#else
+#define LR_USE_PASSKEY 0
+#endif
+static volatile bool want_auth;
+/* Normal link: low-power parameters (the node's own request only covers
+ * level 2 links). 400-500 ms interval, latency 3, 8 s supervision timeout.
+ */
+#define LR_PARAM_LOW  BT_LE_CONN_PARAM(320, 400, 3, 800)
+/* Firmware update: 15-30 ms, no latency */
+#define LR_PARAM_FAST BT_LE_CONN_PARAM(12, 24, 0, 400)
+#define LR_PARAM_DELAY K_SECONDS(10)
+
 #if defined(CONFIG_APP_NODE_OFFLINE_S)
 /* web_app: same rule as living_room.online (Kconfig, default 90 s) */
 #define LR_STALE_MS   (CONFIG_APP_NODE_OFFLINE_S * 1000)
@@ -33,6 +53,9 @@ static struct bt_uuid_128 svc_uuid = BT_UUID_INIT_128(LR_UUID_BASE(1));
 static struct bt_uuid_128 hb_uuid = BT_UUID_INIT_128(LR_UUID_BASE(2));
 static struct bt_uuid_128 lux_uuid = BT_UUID_INIT_128(LR_UUID_BASE(3));
 static struct bt_uuid_128 moist_uuid = BT_UUID_INIT_128(LR_UUID_BASE(4));
+/* mcumgr SMP characteristic (BT_UUID_SMP_CHRC) */
+static struct bt_uuid_128 smp_uuid =
+	BT_UUID_INIT_128(BT_UUID_128_ENCODE(0xda2e7828, 0xfbce, 0x4e01, 0xae9e, 0x261174997c48));
 
 static struct bt_conn *conn;
 static struct lr_status st = { .rssi = LR_RSSI_NONE };
@@ -45,6 +68,20 @@ static int subscribed, subscribe_expected;
 
 static struct k_work scan_work;
 static struct k_work_delayable check_work;
+static struct k_work_delayable param_work;
+
+/* SMP client state (lr_ble_smp_*) */
+static uint16_t smp_handle;
+static struct bt_gatt_subscribe_params sub_smp;
+static struct bt_gatt_discover_params ccc_disc_smp;
+static bool smp_subscribed, mtu_done;
+static int smp_sub_err;
+static K_SEM_DEFINE(smp_sub_sem, 0, 1);
+static K_SEM_DEFINE(smp_rx_sem, 0, 1);
+static K_SEM_DEFINE(mtu_sem, 0, 1);
+static uint8_t *smp_rx_buf;
+static size_t smp_rx_max, smp_rx_len;
+static bool smp_rx_over;
 
 /* ---------------------------------------------------------------- scan */
 
@@ -132,8 +169,35 @@ static uint8_t on_notify(struct bt_conn *c, struct bt_gatt_subscribe_params *p,
 {
 	if (!data) {
 		LOG_INF("subscription %u removed", p->value_handle);
+		if (p == &sub_smp) {
+			smp_subscribed = false;
+		}
 		p->value_handle = 0;
 		return BT_GATT_ITER_STOP;
+	}
+	if (p == &sub_smp) {
+		/* One SMP response, possibly in several notifications: header
+		 * (8 bytes, big-endian length at [2]) + payload.
+		 */
+		k_spinlock_key_t k = k_spin_lock(&lock);
+		bool done = false;
+
+		if (smp_rx_buf) {
+			if (smp_rx_len + len > smp_rx_max) {
+				smp_rx_over = true;
+				done = true;
+			} else {
+				memcpy(smp_rx_buf + smp_rx_len, data, len);
+				smp_rx_len += len;
+				done = smp_rx_len >= 8 &&
+				       smp_rx_len >= 8 + (size_t)sys_get_be16(smp_rx_buf + 2);
+			}
+		}
+		k_spin_unlock(&lock, k);
+		if (done) {
+			k_sem_give(&smp_rx_sem);
+		}
+		return BT_GATT_ITER_CONTINUE;
 	}
 	if (p == &sub_moist) {
 		/* 1..LR_MOIST_MAX bytes, each 0..100 % or 255 (no reading). */
@@ -222,6 +286,8 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			lux_handle = chrc->value_handle;
 		} else if (!bt_uuid_cmp(chrc->uuid, &moist_uuid.uuid)) {
 			moist_handle = chrc->value_handle;
+		} else if (!bt_uuid_cmp(chrc->uuid, &smp_uuid.uuid)) {
+			smp_handle = chrc->value_handle;
 		}
 		return BT_GATT_ITER_CONTINUE;
 	}
@@ -246,6 +312,7 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 static void start_discovery(struct bt_conn *c)
 {
 	hb_handle = lux_handle = moist_handle = 0;
+	smp_handle = 0;
 	memset(&disc, 0, sizeof(disc));
 	disc.func = on_discover;
 	disc.type = BT_GATT_DISCOVER_CHARACTERISTIC;
@@ -271,7 +338,7 @@ static void connected(struct bt_conn *c, uint8_t err)
 		return;
 	}
 	LOG_INF("Connected, requesting encryption");
-	err = bt_conn_set_security(c, BT_SECURITY_L2);
+	err = bt_conn_set_security(c, want_auth ? BT_SECURITY_L4 : BT_SECURITY_L2);
 	if (err) {
 		LOG_WRN("set_security failed (%d)", err);
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
@@ -287,7 +354,11 @@ static void disconnected(struct bt_conn *c, uint8_t reason)
 	k_spinlock_key_t k = k_spin_lock(&lock);
 
 	st.connected = false;
+	smp_subscribed = false;
+	mtu_done = false;
+	smp_handle = 0;
 	k_spin_unlock(&lock, k);
+	k_work_cancel_delayable(&param_work);
 	bt_conn_unref(conn);
 	conn = NULL;
 }
@@ -307,11 +378,20 @@ static void security_changed(struct bt_conn *c, bt_security_t level, enum bt_sec
 		if (err == BT_SECURITY_ERR_PIN_OR_KEY_MISSING) {
 			/* Peer lost its bond (e.g. reflashed): forget ours, re-pair. */
 			bt_unpair(BT_ID_DEFAULT, bt_conn_get_dst(c));
+		} else if (LR_USE_PASSKEY && !want_auth) {
+			/* The node refuses Just Works: it holds an authenticated bond
+			 * for the hub (made for a firmware update). Use the passkey
+			 * from now on (until the hub reboots).
+			 */
+			LOG_WRN("Node wants an authenticated link, using the passkey");
+			lr_ble_auth_enable(true, 0);
 		}
 		bt_conn_disconnect(c, BT_HCI_ERR_AUTH_FAIL);
 		return;
 	}
 	LOG_INF("Encrypted (level %u)", level);
+	/* Low-power link parameters once the first GATT discovery is done */
+	k_work_reschedule(&param_work, LR_PARAM_DELAY);
 	start_discovery(c);
 }
 
@@ -336,6 +416,225 @@ static struct bt_conn_auth_info_cb auth_info = {
 	.pairing_complete = pairing_complete,
 	.pairing_failed = pairing_failed,
 };
+
+#if LR_USE_PASSKEY
+/* The node displays nothing the hub could read: the passkey is shared out of
+ * band (build-time config, never logged).
+ */
+static void auth_passkey_entry(struct bt_conn *c)
+{
+	bt_conn_auth_passkey_entry(c, CONFIG_APP_NODE_PASSKEY);
+}
+
+static void auth_cancel(struct bt_conn *c)
+{
+	LOG_WRN("Pairing cancelled");
+}
+
+static struct bt_conn_auth_cb auth_cb = {
+	.passkey_entry = auth_passkey_entry,
+	.cancel = auth_cancel,
+};
+#endif
+
+static int last_param_err;
+
+int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, int *param_err)
+{
+	struct bt_conn_info info;
+
+	*param_err = last_param_err;
+	if (!conn || bt_conn_get_info(conn, &info) || info.type != BT_CONN_TYPE_LE) {
+		return -ENOTCONN;
+	}
+	*interval = info.le.interval;
+	*latency = info.le.latency;
+	*timeout = info.le.timeout;
+	return 0;
+}
+
+static void param_fn(struct k_work *w)
+{
+	if (conn && st.connected) {
+		int err = bt_conn_le_param_update(conn, LR_PARAM_LOW);
+
+		last_param_err = err;
+
+		if (err && err != -EALREADY) {
+			LOG_WRN("low-power conn params failed (%d)", err);
+		}
+	}
+}
+
+/* ---------------------------------------------------------------- SMP */
+
+static void on_smp_subscribed(struct bt_conn *c, uint8_t err, struct bt_gatt_subscribe_params *p)
+{
+	smp_sub_err = err;
+	k_sem_give(&smp_sub_sem);
+}
+
+static void on_mtu(struct bt_conn *c, uint8_t err, struct bt_gatt_exchange_params *p)
+{
+	k_sem_give(&mtu_sem);
+}
+
+bool lr_ble_smp_available(void)
+{
+	return LR_USE_PASSKEY && st.connected && smp_handle != 0 && conn &&
+	       bt_conn_get_security(conn) >= BT_SECURITY_L3;
+}
+
+int lr_ble_smp_open(uint16_t *mtu)
+{
+	static struct bt_gatt_exchange_params mtu_params;
+	struct bt_conn *c;
+	int err = 0;
+
+	if (!lr_ble_smp_available()) {
+		return -ENOTCONN;
+	}
+	c = bt_conn_ref(conn);
+	if (!c) {
+		return -ENOTCONN;
+	}
+	if (!mtu_done) {
+		mtu_params.func = on_mtu;
+		k_sem_reset(&mtu_sem);
+		err = bt_gatt_exchange_mtu(c, &mtu_params);
+		if (err == 0) {
+			k_sem_take(&mtu_sem, K_SECONDS(5));
+		}
+		mtu_done = true; /* -EALREADY etc.: the MTU is what it is */
+		err = 0;
+	}
+	if (!smp_subscribed) {
+		memset(&sub_smp, 0, sizeof(sub_smp));
+		sub_smp.notify = on_notify;
+		sub_smp.subscribe = on_smp_subscribed;
+		sub_smp.value = BT_GATT_CCC_NOTIFY;
+		sub_smp.value_handle = smp_handle;
+		sub_smp.ccc_handle = BT_GATT_AUTO_DISCOVER_CCC_HANDLE;
+		sub_smp.end_handle = BT_ATT_LAST_ATTRIBUTE_HANDLE;
+		sub_smp.disc_params = &ccc_disc_smp;
+		atomic_set_bit(sub_smp.flags, BT_GATT_SUBSCRIBE_FLAG_VOLATILE);
+		k_sem_reset(&smp_sub_sem);
+		smp_sub_err = -ETIMEDOUT;
+		err = bt_gatt_subscribe(c, &sub_smp);
+		if (err == 0) {
+			k_sem_take(&smp_sub_sem, K_SECONDS(5));
+			err = smp_sub_err;
+		}
+		if (err == 0) {
+			smp_subscribed = true;
+		}
+	}
+	if (err == 0 && mtu) {
+		*mtu = bt_gatt_get_mtu(c);
+	}
+	bt_conn_unref(c);
+	return err;
+}
+
+int lr_ble_smp_xfer(const uint8_t *req, size_t len, uint8_t *rsp, size_t rsp_max, size_t *rsp_len,
+		    int timeout_ms)
+{
+	struct bt_conn *c;
+	size_t chunk, off = 0;
+	int err = 0;
+
+	if (!smp_subscribed || !conn) {
+		return -ENOTCONN;
+	}
+	c = bt_conn_ref(conn);
+	if (!c) {
+		return -ENOTCONN;
+	}
+	chunk = bt_gatt_get_mtu(c) - 3;
+	k_sem_reset(&smp_rx_sem);
+	k_spinlock_key_t k = k_spin_lock(&lock);
+
+	smp_rx_buf = rsp;
+	smp_rx_max = rsp_max;
+	smp_rx_len = 0;
+	smp_rx_over = false;
+	k_spin_unlock(&lock, k);
+
+	while (off < len && err == 0) {
+		size_t n = MIN(chunk, len - off);
+
+		err = bt_gatt_write_without_response(c, smp_handle, req + off, n, false);
+		off += n;
+	}
+	if (err == 0 && k_sem_take(&smp_rx_sem, K_MSEC(timeout_ms)) != 0) {
+		err = -ETIMEDOUT;
+	}
+	k = k_spin_lock(&lock);
+	smp_rx_buf = NULL;
+	if (err == 0) {
+		*rsp_len = smp_rx_len;
+		err = smp_rx_over ? -EMSGSIZE : 0;
+	}
+	k_spin_unlock(&lock, k);
+	bt_conn_unref(c);
+	return err;
+}
+
+int lr_ble_auth_enable(bool on, int wait_s)
+{
+#if LR_USE_PASSKEY
+	if (!on) {
+		/* Stays on: the node keeps an authenticated bond for the hub, which
+		 * a Just Works pairing could not replace. Reset by a hub reboot.
+		 */
+		return 0;
+	}
+	if (lr_ble_smp_available()) {
+		want_auth = true;
+		return 0;
+	}
+	int err = bt_conn_auth_cb_register(&auth_cb);
+
+	if (err && err != -EALREADY) {
+		return err;
+	}
+	bool was = want_auth;
+
+	want_auth = true;
+	if (wait_s == 0) {
+		return 0; /* escalation after a refused Just Works pairing: the retry follows */
+	}
+	if (conn && !was) {
+		/* forget the Just Works bond and drop the link: it comes back
+		 * through scan -> connect -> passkey pairing
+		 */
+		bt_addr_le_t addr = *bt_conn_get_dst(conn);
+
+		LOG_INF("Re-pairing the node with passkey for a firmware update");
+		bt_unpair(BT_ID_DEFAULT, &addr);
+	}
+	for (int i = 0; i < wait_s * 2; i++) {
+		k_sleep(K_MSEC(500));
+		if (lr_ble_smp_available()) {
+			return 0;
+		}
+	}
+	return -ETIMEDOUT;
+#else
+	return on ? -ENOTSUP : 0;
+#endif
+}
+
+int lr_ble_set_fast(bool fast)
+{
+	if (!conn || !st.connected) {
+		return -ENOTCONN;
+	}
+	int err = bt_conn_le_param_update(conn, fast ? LR_PARAM_FAST : LR_PARAM_LOW);
+
+	last_param_err = err;
+	return err == -EALREADY ? 0 : err;
+}
 
 /* Watchdog for silent links + retry for failed scan starts. */
 static void check_fn(struct k_work *w)
@@ -401,6 +700,7 @@ int lr_ble_start(void)
 
 	k_work_init(&scan_work, scan_work_fn);
 	k_work_init_delayable(&check_work, check_fn);
+	k_work_init_delayable(&param_work, param_fn);
 	bt_conn_auth_info_cb_register(&auth_info);
 
 	err = bt_enable(NULL);

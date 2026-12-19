@@ -63,6 +63,7 @@ The J-Link is attached to Windows, so the `-win` targets call the Windows tools.
 | Debug | `make debug APP=basak-plant-world-BLE` |
 | OTA over BLE (PC) | bump `applications/basak-plant-world-BLE/VERSION`, `make build APP=basak-plant-world-BLE`, `make ota-win APP=basak-plant-world-BLE` |
 | OTA check / pairing | `make ota-win APP=basak-plant-world-BLE OTA_ARGS=--check` (`--repair`, `--unpaired-test`) |
+| **OTA through the hub** (since hub 1.3.19) | `make build APP=basak-plant-world-BLE`, then `make ota-node APP=basak-plant-world-BLE [HUB_IP=...]` (nRF repo; no Bluetooth on the PC needed) |
 
 Firmware updates (details: nRF repo README, "Firmware updates over BLE"):
 MCUboot (sysbuild, swap using move, ED25519) + mcumgr SMP over BLE (image + os
@@ -79,6 +80,24 @@ otherwise (120 s trial timer, 30 s watchdog) it resets and MCUboot rolls back.
 Phone: *nRF Connect Device Manager* -> `living-room-node` -> Image -> Firmware
 Upgrade with `build/basak-plant-world-BLE/zephyr/zephyr.signed.bin`, mode "Test and
 confirm", enter the passkey when asked.
+Node update through the hub (`make ota-node`, `tools/hub_ota.py` in the nRF repo; hub `src/node_ota.c`):
+PC -> HTTP `POST /api/ota/open`, then `/api/node-ota/{begin,chunk,finish}` + `GET status` (all `X-Hub-Token`,
+refused unless the OTA window is open, same 5 min window as mcumgr) -> hub -> mcumgr SMP over the hub's existing BLE
+link -> node. The signed image is streamed in 496-byte chunks, each forwarded to the node and acknowledged by it
+before the HTTP reply (nothing stored on the hub, no big RAM buffer, offsets/lengths bounds-checked, strictly
+sequential, resumable from the node's offset). `finish` checks that slot 1 holds the announced hash, marks it for
+a trial boot and resets the node; the node confirms itself once BLE is up (MCUboot reverts otherwise) and
+`status` reports `done` when the hub read back "slot 0 = new image, confirmed" (`failed`, err -140 = reverted).
+The hub needs the node's passkey: `CONFIG_APP_NODE_PASSKEY` in the git-ignored `wifi.conf` (same value as the
+node's `passkey.conf`). At `begin` the hub re-pairs with the node by passkey entry (LESC level 4: the SMP
+characteristic needs an authenticated link); the sensor link is Just Works until then. Afterwards the node
+holds an *authenticated* bond for the hub, which a Just Works pairing cannot replace, so after a hub reboot the
+hub tries Just Works once, is refused and switches to the passkey by itself (node back online in ~15 s;
+verified). **Do not make the passkey pairing the boot-time default**: that variant (hub 1.3.19 first build)
+never came online and MCUboot rolled it back (cause not found; no hub serial available).
+`GET /api/node-ota/status` also shows the BLE link parameters (`ci` x1.25 ms, `lat`, `to` x10 ms, `perr`).
+Rollback files: `.claude-notes/rollback-web_app-1.3.18.signed.bin` (hub), `rollback-basak-plant-world-1.3.2.signed.bin` (node).
+
 Full RRAM backup before any USB flash: J-Link `savebin <file> 0x0 0x17D000`
 (backups in `.claude-notes/backup-nrf54l15-*`).
 

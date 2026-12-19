@@ -117,6 +117,25 @@ bool ota_confirmed(void);
 const char *ota_reset_cause(void);
 /* Opens the mcumgr (UDP 1337) window for CONFIG_APP_OTA_WINDOW_S seconds */
 void ota_window_open(void);
+/* True while the window is open (does not extend it) / extends an open window */
+bool ota_window_active(void);
+void ota_window_extend(void);
+
+/* --- node_ota.c: firmware update of the BLE node through the hub ---
+ * PC -> HTTP (token, OTA window) -> hub -> mcumgr SMP over the existing BLE
+ * link -> node (MCUboot test + reset, confirmed by the node once it is up).
+ * The image is never stored on the hub: each chunk goes straight to the node.
+ */
+#define NODE_OTA_CHUNK_MAX 496  /* bytes per chunk (multiple of 16) */
+#define NODE_OTA_SIZE_MAX  (1024 * 1024)
+/* size of the image, its MCUboot SHA-256 (the "hash" mcumgr lists) */
+int node_ota_begin(uint32_t size, const uint8_t *sha, size_t sha_len);
+/* Sends the chunk at offset off; *next = offset the node expects next */
+int node_ota_chunk(uint32_t off, const uint8_t *data, size_t len, uint32_t *next);
+/* Marks the uploaded image for a trial boot and resets the node */
+int node_ota_finish(void);
+/* JSON status; while the node reboots it also checks the outcome */
+int node_ota_status(char *buf, size_t len);
 
 /* --- bl_update.c: bootloader self-update from slot 1 --- */
 /* Installs a signed bootloader staged in slot 1, if there is one. */

@@ -24,6 +24,7 @@ target_sources(app PRIVATE
   src/history.c
   src/ota.c
   src/bl_update.c
+  src/node_ota.c
   src/web_api.c
   ../ble_central/src/living_room_ble.c
 )

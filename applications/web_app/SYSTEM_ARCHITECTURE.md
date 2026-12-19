@@ -27,6 +27,8 @@ flowchart LR
         LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
         PC["Dev PC (WSL)"] -- "POST /api/ota/open + token,<br/>then mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
         PC -- "J-Link USB<br/>BLE SMP OTA (passkey-paired, Windows)" --> NRF
+        PC -- "POST /api/node-ota/*<br/>(token + OTA window)<br/>node image, 496 B chunks" --> HUB
+        HUB -- "mcumgr SMP over BLE<br/>(passkey-paired, relay)" --> NRF
         PHONE["Phone<br/>nRF Connect Device Manager"] -- "BLE SMP OTA<br/>(passkey-paired)" --> NRF
     end
     HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
@@ -98,7 +100,7 @@ The hub stays awake (mains-powered): HTTP API, BLE central and Wi-Fi stay respon
 Token header on all `/api/*` (fail closed, lockout after 5 failures); BLE link
 encrypted (LESC); signed images only (MCUboot ECDSA P-256) with rollback;
 living-room node: own MCUboot key (ED25519), signed images with rollback,
-OTA over BLE only for a passkey-authenticated (LESC) bond (sensor reads stay
+OTA over BLE only for a passkey-authenticated (LESC) bond; the hub relays node updates (`/api/node-ota/*`: token + OTA window, bounded chunks, never stored) (sensor reads stay
 Just Works/encrypted for the hub);
 MQTT over TLS 1.2 (CA pinned: Amazon Root CA 1, host name checked);
 website CSP + SRI + payload validation; mcumgr (OTA, UDP 1337) only answers

@@ -13,6 +13,7 @@
  *   GET  /api/calibration  stored sensor offsets + auto-calibration state (calib.c)
  *   POST /api/calibrate    JSON {"action":"auto|set|reset", ...} sensor calibration
  *   POST /api/ota/open opens the mcumgr (OTA, UDP 1337) window (ota.c)
+ *   /api/node-ota/{begin,chunk,finish,status} firmware update of the BLE node (node_ota.c)
  */
 
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #include <strings.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/data/json.h>
 #include <zephyr/net/http/server.h>
@@ -514,6 +516,146 @@ static int ota_open_handler(struct http_client_ctx *client, enum http_data_statu
 	return 0;
 }
 
+/* ---- Node firmware update relay (node_ota.c) -------------------------------
+ *   POST /api/node-ota/begin   body: size u32 LE + the image's MCUboot hash (32/48/64 B, as mcumgr lists it)
+ *   POST /api/node-ota/chunk   body: offset u32 LE + up to NODE_OTA_CHUNK_MAX bytes
+ *   POST /api/node-ota/finish  mark for test + reset the node
+ *   GET  /api/node-ota/status  progress / outcome
+ * All need X-Hub-Token and an open OTA window (POST /api/ota/open).
+ */
+enum nota_op { NOTA_BEGIN, NOTA_CHUNK, NOTA_FINISH };
+
+static char nota_json[256];
+
+static int nota_http_status(int err)
+{
+	switch (err) {
+	case -EINVAL:
+	case -EBADMSG:
+		return HTTP_400_BAD_REQUEST;
+	case -EBUSY:
+	case -ESPIPE:
+	case -EALREADY:
+	case -ECANCELED:
+		return HTTP_409_CONFLICT;
+	case -ENOTCONN:
+		return HTTP_503_SERVICE_UNAVAILABLE;
+	case -ETIMEDOUT:
+		return HTTP_504_GATEWAY_TIMEOUT;
+	default:
+		return HTTP_502_BAD_GATEWAY;
+	}
+}
+
+static void nota_reply(struct http_response_ctx *rsp, int err, uint32_t off)
+{
+	int n;
+
+	if (err == 0) {
+		n = snprintf(nota_json, sizeof(nota_json), "{\"ok\":true,\"off\":%u}", (unsigned int)off);
+		rsp->status = HTTP_200_OK;
+	} else {
+		n = snprintf(nota_json, sizeof(nota_json), "{\"ok\":false,\"err\":%d,\"off\":%u}", err,
+			     (unsigned int)off);
+		rsp->status = nota_http_status(err);
+	}
+	rsp->headers = json_headers;
+	rsp->header_count = ARRAY_SIZE(json_headers);
+	rsp->body = (const uint8_t *)nota_json;
+	rsp->body_len = n > 0 ? MIN((size_t)n, sizeof(nota_json) - 1) : 0;
+	rsp->final_chunk = true;
+}
+
+static int nota_post(struct http_client_ctx *client, enum http_data_status status_,
+		     const struct http_request_ctx *req, struct http_response_ctx *rsp,
+		     enum nota_op op)
+{
+	auth_note(client, req);
+	static uint8_t body[4 + NODE_OTA_CHUNK_MAX];
+	static size_t len;
+	static bool over;
+
+	if (status_ == HTTP_SERVER_DATA_ABORTED) {
+		len = 0;
+		over = false;
+		return 0;
+	}
+	if (req->data_len <= sizeof(body) - len) {
+		memcpy(body + len, req->data, req->data_len);
+		len += req->data_len;
+	} else {
+		over = true;
+	}
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		bool ok = auth_ok(client, req), big = over;
+		size_t n = len;
+		uint32_t off = 0;
+		int err;
+
+		len = 0;
+		over = false;
+		if (!ok) {
+			deny(rsp);
+			return 0;
+		}
+		if (!ota_window_active()) {
+			rsp->status = HTTP_403_FORBIDDEN; /* OTA window closed */
+			rsp->body_len = 0;
+			rsp->final_chunk = true;
+			return 0;
+		}
+		if (big) {
+			err = -EINVAL;
+		} else if (op == NOTA_BEGIN) {
+			err = (n == 36 || n == 52 || n == 68) ? node_ota_begin(sys_get_le32(body), body + 4, n - 4)
+							    : -EINVAL;
+		} else if (op == NOTA_CHUNK) {
+			err = n > 4 ? node_ota_chunk(sys_get_le32(body), body + 4, n - 4, &off)
+				    : -EINVAL;
+		} else {
+			err = n == 0 ? node_ota_finish() : -EINVAL;
+		}
+		nota_reply(rsp, err, off);
+	}
+	return 0;
+}
+
+static int nota_begin_handler(struct http_client_ctx *client, enum http_data_status status_,
+			      const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			      void *user_data)
+{
+	return nota_post(client, status_, req, rsp, NOTA_BEGIN);
+}
+
+static int nota_chunk_handler(struct http_client_ctx *client, enum http_data_status status_,
+			      const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			      void *user_data)
+{
+	return nota_post(client, status_, req, rsp, NOTA_CHUNK);
+}
+
+static int nota_finish_handler(struct http_client_ctx *client, enum http_data_status status_,
+			       const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			       void *user_data)
+{
+	return nota_post(client, status_, req, rsp, NOTA_FINISH);
+}
+
+static int nota_status_handler(struct http_client_ctx *client, enum http_data_status status_,
+			       const struct http_request_ctx *req, struct http_response_ctx *rsp,
+			       void *user_data)
+{
+	auth_note(client, req);
+	if (status_ == HTTP_SERVER_DATA_FINAL) {
+		if (!auth_ok(client, req)) {
+			deny(rsp);
+			return 0;
+		}
+		json_response(rsp, nota_json, node_ota_status(nota_json, sizeof(nota_json)) < 0 ? -1 : 0);
+	}
+	return 0;
+}
+
 static int node_post_handler(struct http_client_ctx *client, enum http_data_status status_,
 			     const struct http_request_ctx *req, struct http_response_ctx *rsp,
 			     void *user_data)
@@ -807,6 +949,38 @@ static struct http_resource_detail_dynamic ota_open_detail = {
 	.cb = ota_open_handler,
 };
 
+static struct http_resource_detail_dynamic nota_begin_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = nota_begin_handler,
+};
+
+static struct http_resource_detail_dynamic nota_chunk_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = nota_chunk_handler,
+};
+
+static struct http_resource_detail_dynamic nota_finish_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_POST),
+	},
+	.cb = nota_finish_handler,
+};
+
+static struct http_resource_detail_dynamic nota_status_detail = {
+	.common = {
+		.type = HTTP_RESOURCE_TYPE_DYNAMIC,
+		.bitmask_of_supported_http_methods = BIT(HTTP_GET),
+	},
+	.cb = nota_status_handler,
+};
+
 static uint16_t http_port = CONFIG_APP_HTTP_PORT;
 
 HTTP_SERVICE_DEFINE(hub_http_service, NULL, &http_port, CONFIG_HTTP_SERVER_MAX_CLIENTS, 10,
@@ -822,3 +996,7 @@ HTTP_RESOURCE_DEFINE(co2_cal_res, hub_http_service, "/api/co2/calibrate", &co2_c
 HTTP_RESOURCE_DEFINE(calib_get_res, hub_http_service, "/api/calibration", &calib_get_detail);
 HTTP_RESOURCE_DEFINE(calib_post_res, hub_http_service, "/api/calibrate", &calib_post_detail);
 HTTP_RESOURCE_DEFINE(ota_open_res, hub_http_service, "/api/ota/open", &ota_open_detail);
+HTTP_RESOURCE_DEFINE(nota_begin_res, hub_http_service, "/api/node-ota/begin", &nota_begin_detail);
+HTTP_RESOURCE_DEFINE(nota_chunk_res, hub_http_service, "/api/node-ota/chunk", &nota_chunk_detail);
+HTTP_RESOURCE_DEFINE(nota_finish_res, hub_http_service, "/api/node-ota/finish", &nota_finish_detail);
+HTTP_RESOURCE_DEFINE(nota_status_res, hub_http_service, "/api/node-ota/status", &nota_status_detail);

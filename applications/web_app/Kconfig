@@ -113,6 +113,22 @@ config APP_OTA_WINDOW_S
 	  boot, so a reboot (power cycle) always allows an update even if the
 	  HTTP API were broken.
 
+config APP_NODE_PASSKEY
+	int "BLE passkey of the living-room node (6 digits, 0 = not set)"
+	range 0 999999
+	default 0
+	help
+	  The same value as CONFIG_APP_BLE_PASSKEY in the node's passkey.conf.
+	  Set: the hub pairs with the node by passkey entry (authenticated,
+	  LESC level 4) instead of Just Works, which allows the node firmware
+	  update relay (POST /api/node-ota/*, src/node_ota.c). 0: Just Works,
+	  no relay. Set it in wifi.conf (git-ignored), never here.
+
+config APP_NODE_OTA_IDLE_S
+	int "Node update: abort when no chunk arrives for this long (seconds)"
+	default 60
+	range 10 600
+
 endmenu
 
 source "Kconfig.zephyr"

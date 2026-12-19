@@ -15,6 +15,7 @@
 #define LIVING_ROOM_BLE_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define LR_UUID_BASE(n) BT_UUID_128_ENCODE(0xa7c10000 | (n), 0x1b2c, 0x4d3e, 0x8f90, 0x6c6976696e67)
@@ -41,5 +42,33 @@ void lr_ble_get(struct lr_status *out);
  * call from a thread, not from a BT callback or the system work queue.
  */
 void lr_ble_poll_rssi(void);
+
+
+/* --- mcumgr SMP client over the node's SMP characteristic (node firmware
+ * update relay, web_app/src/node_ota.c). Needs the passkey-authenticated
+ * link (CONFIG_APP_NODE_PASSKEY). Call from a thread, never from a BT callback.
+ */
+/* Link up, authenticated, SMP characteristic found */
+bool lr_ble_smp_available(void);
+/* Subscribes to the SMP notifications (once per connection) and negotiates the
+ * ATT MTU. 0 or a negative errno; *mtu = ATT MTU.
+ */
+int lr_ble_smp_open(uint16_t *mtu);
+/* Sends one SMP request (fragmented to the MTU) and waits for the complete
+ * response (header + payload) in rsp. 0, -ETIMEDOUT, -EMSGSIZE, -ENOTCONN, ...
+ */
+int lr_ble_smp_xfer(const uint8_t *req, size_t len, uint8_t *rsp, size_t rsp_max, size_t *rsp_len,
+		    int timeout_ms);
+/* Passkey (level 4) pairing on or off. On: re-pairs the node's link and waits
+ * up to wait_s seconds until the SMP characteristic is usable; -ETIMEDOUT or
+ * -ENOTSUP (no passkey configured). Off: the next connection is Just Works again.
+ */
+int lr_ble_auth_enable(bool on, int wait_s);
+/* Current link parameters (interval in 1.25 ms units, latency, timeout in 10 ms
+ * units) and the last result of a parameter update request. -ENOTCONN if down.
+ */
+int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, int *param_err);
+/* Fast (15-30 ms, no latency) or normal low-power connection parameters */
+int lr_ble_set_fast(bool fast);
 
 #endif

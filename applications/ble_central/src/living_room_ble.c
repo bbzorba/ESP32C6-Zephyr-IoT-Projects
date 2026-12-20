@@ -275,10 +275,17 @@ static uint8_t on_notify(struct bt_conn *c, struct bt_gatt_subscribe_params *p,
 	return BT_GATT_ITER_CONTINUE;
 }
 
+static int subscribe_next(void);
+
 static void on_subscribed(struct bt_conn *c, uint8_t err, struct bt_gatt_subscribe_params *p)
 {
 	if (err) {
 		LOG_WRN("subscribe %u failed (0x%02x)", p->value_handle, err);
+		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+		return;
+	}
+	if (subscribe_next() < 0) {
+		LOG_WRN("subscribe request failed");
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 		return;
 	}
@@ -309,6 +316,30 @@ static int subscribe(struct bt_gatt_subscribe_params *p, struct bt_gatt_discover
 }
 
 static uint16_t hb_handle, lux_handle, moist_handle, gas_handle;
+static uint8_t sub_step;
+
+/* Starts the next pending subscription: 1 started, 0 none left, <0 error. */
+static int subscribe_next(void)
+{
+	while (sub_step < 4) {
+		int step = sub_step++;
+		int err = 0;
+
+		if (step == 0) {
+			err = subscribe(&sub_hb, &ccc_disc_hb, hb_handle);
+		} else if (step == 1) {
+			err = subscribe(&sub_lux, &ccc_disc_lux, lux_handle);
+		} else if (step == 2 && moist_handle) {
+			err = subscribe(&sub_moist, &ccc_disc_moist, moist_handle);
+		} else if (step == 3 && gas_handle) {
+			err = subscribe(&sub_gas, &ccc_disc_gas, gas_handle);
+		} else {
+			continue;
+		}
+		return err ? err : 1;
+	}
+	return 0;
+}
 
 static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			   struct bt_gatt_discover_params *p)
@@ -341,10 +372,11 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 	if (!gas_handle) {
 		LOG_INF("No gas characteristic (node firmware < 1.4.0), continuing without");
 	}
-	if (subscribe(&sub_hb, &ccc_disc_hb, hb_handle) ||
-	    subscribe(&sub_lux, &ccc_disc_lux, lux_handle) ||
-	    (moist_handle && subscribe(&sub_moist, &ccc_disc_moist, moist_handle)) ||
-	    (gas_handle && subscribe(&sub_gas, &ccc_disc_gas, gas_handle))) {
+	/* One at a time: every auto-discovered subscription holds an ATT request
+	 * (default 3 L2CAP TX buffers), a 4th at once fails with -ENOMEM.
+	 */
+	sub_step = 0;
+	if (subscribe_next() < 0) {
 		LOG_WRN("subscribe request failed");
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}

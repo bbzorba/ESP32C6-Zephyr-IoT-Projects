@@ -13,6 +13,7 @@ Workspace: WSL `/home/bbzorba/work/ESP32/ESP32C6-Zephyr-IoT-Projects` (moved fro
 | Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s (basak-plant-world-BLE 1.3.2: wired S2 Money Tree, S3 Peace Lily, S4 Monstera (mask 0x0E), S1 Snake Plant not wired (N/A); no console/logging in deployed builds (debug.conf); hub reads the link RSSI once a minute (living_room.rssi). 1.3.1: (light sensor missing -> lux sentinel 0xFFFFFFFF; hub reports lux -1 = N/A; per-header moisture calibration; was ble_plant_tracker): `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-BLE` |
 | Living-room node, Wi-Fi variant (**planned, not deployed**) | nRF54L15 DK + ESP-01S (ESP8266, Espressif AT firmware over UART), NCS/Zephyr + MCUboot | Wi-Fi station, MQTT client (no BLE, no hub in the path) | same sensors as the BLE node; sensor I2C on I2C22 (P1.12/P1.11), S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115; ESP-01S on UARTE00 (TX P2.08, RX P2.10, RST P2.06), TLS runs on the nRF | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/living_room/state` (JSON ts/fw/lux/moisture/rssi/uptime_s, every 60 s) and `.../living_room/status` (online, Last Will offline). Firmware basak-plant-world-WiFi 1.5.0, builds, untested on hardware (ESP-01S not yet connected). Replaces the BLE node + hub BLE central when deployed. | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-WiFi` |
 | i.MX node (Drone/Rover) | NXP FRDM i.MX 8M Plus, Linux + ArduPilot on the M7 | Reports board metrics and MAVLink values (M7 online, GPS fix/satellites, altitude, attitude, battery, sensor health) | CPU temp, Wi-Fi, M7 via RPMsg | **Direct MQTT (since 2026-12-14):** publishes itself to broker.hivemq.com:8883 (TLS) `rover/state` every 60 s (~45 values), `rover/history` (24 h M7/health strips) every 5 min, `rover/status` online/LWT; the website prefers it. **Still also** HTTP POST `/api/node` every 60 s, `X-Hub-Token` (16 sensors max), hub keeps a 24 h M7/health history (1.3.17+); redundant now, to be dropped in hub fw 1.3.19 | Python `/usr/bin/home_hub_node` (systemd `home-hub-node`, Yocto image, FRDM-iMX8MPlus-Yocto `apps/home_hub_node`) |
+| Kitchen gas node | Renesas FPB-RX140 + ESP-01S (ESP8266 AT), Zephyr | Wi-Fi station, MQTT client (no hub in the path), 5 V from the FPB-RX140 USB | MQ-2 smoke/LPG/flammable gas via ADC (heater 5 V from J7 pin 3), gas_mv + alarm + warm-up | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/kitchen/state` (JSON node/fw/uptime_s/ts/rssi/gas_mv/gas_alarm/warmup/ack/sw1, fw 1.1.0) and `.../kitchen/status` (online, Last Will offline). Hub is not involved. | Renesas-RX140-Zephyr-LP-Applications `applications/kitchen_node` |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 
 ## Block diagram
@@ -34,7 +35,8 @@ flowchart LR
     HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
     NRFW["nRF54L15 + ESP-01S (ESP8266 AT)<br/>Wi-Fi node (planned, not deployed)"] -. "MQTT over TLS :8883<br/>living_room/state 60 s · living_room/status" .-> BRK
     IMX -- "MQTT over TLS :8883<br/>rover/state 60 s · rover/history 5 min · rover/status" --> BRK
-    BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Hub · 24 h charts"]
+    KIT["Kitchen gas node<br/>RX140 + ESP-01S + MQ-2"] -- "MQTT over TLS :8883<br/>kitchen/state 60 s · kitchen/status (direct, no hub)" --> BRK
+    BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Kitchen · Hub · 24 h charts"]
 ```
 
 ## Activity diagram (one 10 s hub cycle)
@@ -77,6 +79,22 @@ flowchart TD
     G -- yes --> H[POST /api/node to the hub, legacy relay]
     G -- no --> A
     H --> A
+```
+
+## Activity diagram (kitchen gas node, RX140 + ESP-01S, every 60 s)
+
+```mermaid
+flowchart TD
+    A([Boot]) --> B[MQ-2 warm-up: warmup=1, no alarm]
+    B --> C[Wi-Fi + MQTT/TLS to the broker, status online retained, LWT offline]
+    C --> D[Loop: read MQ-2 via ADC]
+    D --> E{gas_mv above threshold?}
+    E -- yes --> F[gas_alarm=1, publish kitchen/state at once]
+    E -- no --> G{60 s passed?}
+    F --> G
+    G -- yes --> H[Publish kitchen/state retained, QoS 1]
+    G -- no --> D
+    H --> D
 ```
 
 ## Intervals and offline rule (fw 1.3.11)

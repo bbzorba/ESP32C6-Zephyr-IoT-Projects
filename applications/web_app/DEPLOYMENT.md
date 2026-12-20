@@ -146,6 +146,15 @@ FRDM-iMX8MPlus-Yocto `docs/IMX_NODE_PROTOCOL.md` section 5. Build/deploy: FRDM-i
 Check: subscribe to `bbzorba/home-hub/v1/rover/#`; the live page's Drone/Rover tab and the Hub
 topology's i.MX -> broker "MQTT" link turn live.
 
+## Kitchen gas node (FPB-RX140 + ESP-01S + MQ-2) — `Renesas-RX140-Zephyr-LP-Applications` `applications/kitchen_node`
+
+Standalone node: powered over the FPB-RX140 USB (the MQ-2 heater uses 5 V from J7 pin 3), no
+external supply. It publishes **directly to the MQTT broker** over TLS (not via the hub):
+retained `bbzorba/home-hub/v1/kitchen/state` (every 60 s and on alarm change) and
+`.../kitchen/status` (online / last will offline). Build and flash from that repo (Zephyr, FPB-RX140).
+Check: subscribe to `bbzorba/home-hub/v1/kitchen/#`; the live page's Kitchen tab and the Hub
+topology's kitchen -> broker "MQTT" link turn live. The hub needs no change.
+
 ## Website — `bbzorba.github.io`
 
 `python build.py` builds locally. Push to `main` deploys via GitHub Actions

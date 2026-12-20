@@ -46,7 +46,15 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 #define TOPIC_STATUS  CONFIG_APP_MQTT_TOPIC_PREFIX "/status"
 #define TOPIC_HISTORY CONFIG_APP_MQTT_TOPIC_PREFIX "/history"  /* up to 1.3.17: one message */
 #define TOPIC_HIST_ALL CONFIG_APP_MQTT_TOPIC_PREFIX "/history/+" /* 1.3.18+: one per series */
-#define RETRY_AFTER   K_SECONDS(30)
+/* Reconnect backoff: first retry after 2 s, doubling up to 30 s */
+#define BACKOFF_MIN_MS  2000
+#define BACKOFF_MAX_MS  30000
+/* A PINGREQ the broker leaves unanswered for this long means the TCP session
+ * is dead. Zephyr's MQTT never notices that itself (unacked_ping is only
+ * counted): the hub then waited for TCP to give up, 3-5 minutes with 9
+ * retransmissions, while the broker published "offline" after 1.5x keepalive.
+ */
+#define PING_TIMEOUT_MS 10000
 #define CONNACK_WAIT_MS 5000
 /* "online" again every minute: after a quick replug the broker can fire the
  * old connection's last will ("offline") after our new "online"
@@ -433,23 +441,37 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 
+	int backoff_ms = BACKOFF_MIN_MS;
+	int64_t ping_sent_ms = 0;
+
 	while (true) {
 		int ret;
 
 		if (!connected) {
-			/* Wait for a tick so we only try while there is work */
-			k_sem_take(&publish_sem, K_FOREVER);
-			ret = wifi_is_online() ? broker_connect() : -ENETDOWN;
-			atomic_set(&last_err, ret);
-			if (ret != 0) {
-				k_sleep(RETRY_AFTER);
+			if (!wifi_is_online()) {
+				atomic_set(&last_err, -ENETDOWN);
+				k_sleep(K_SECONDS(1));
 				continue;
 			}
+			ret = broker_connect();
+			atomic_set(&last_err, ret);
+			if (ret != 0) {
+				LOG_WRN("MQTT connect failed (%d), retry in %d s", ret, backoff_ms / 1000);
+				k_sleep(K_MSEC(backoff_ms));
+				backoff_ms = MIN(backoff_ms * 2, BACKOFF_MAX_MS);
+				continue;
+			}
+			backoff_ms = BACKOFF_MIN_MS;
+			ping_sent_ms = 0;
 			state_sent = false;
+			k_sem_give(&publish_sem);   /* state out at once, not at the next tick */
 		} else {
-			int left = mqtt_keepalive_time_left(&client);
+			int left = MAX(mqtt_keepalive_time_left(&client), 0);
 
-			ret = k_sem_take(&publish_sem, K_MSEC(MAX(left, 0)));
+			if (client.unacked_ping > 0) {
+				left = MIN(left, 1000);   /* watch the PINGRESP deadline */
+			}
+			ret = k_sem_take(&publish_sem, K_MSEC(left));
 			if (ret == 0 && state_due()) {
 				ret = publish_state();
 				if (ret == 0) {
@@ -464,6 +486,10 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 				}
 				if (ret) {
 					LOG_WRN("Publish failed (%d)", ret);
+					if (ret == -ENOTCONN || ret == -ECONNRESET || ret == -EPIPE ||
+					    ret == -ECONNABORTED || ret == -EIO || ret == -ETIMEDOUT) {
+						connected = false;
+					}
 				} else if (history_due()) {
 					/* A 5-minute bucket is complete: one message per series */
 					char topic[sizeof(TOPIC_HISTORY) + 16];
@@ -505,7 +531,15 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 		}
 		if (connected) {
 			ret = mqtt_live(&client);
-			if (ret != 0 && ret != -EAGAIN) {
+			if (ret == 0) {
+				ping_sent_ms = k_uptime_get();
+			} else if (ret != -EAGAIN) {
+				connected = false;
+			}
+			if (client.unacked_ping <= 0) {
+				ping_sent_ms = 0;
+			} else if (ping_sent_ms != 0 && k_uptime_get() - ping_sent_ms > PING_TIMEOUT_MS) {
+				LOG_WRN("No PINGRESP for %d s, session is dead", PING_TIMEOUT_MS / 1000);
 				connected = false;
 			}
 		}

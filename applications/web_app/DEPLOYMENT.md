@@ -177,3 +177,20 @@ New optional GATT characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` of the l
 The hub works with node 1.3.x (no gas characteristic: logged once at info, gas_mv = -1). MQTT `living_room` and
 `/api/status` `living_room` gain `gas_mv`, `gas_alarm`, `gas_warmup`; a gas alarm publishes at once. Update order:
 hub first (`make ota`), then the node (`make ota-node`). The kitchen RX140 gas node is on hold (no sensor).
+
+## Hub 1.4.1 (MQTT drop-out fix)
+
+Symptom (2026-12-20 15:23): MQTT `status` "offline" for ~5 min while the hub answered ping, then back by itself.
+Cause: the MQTT TCP session died silently (no RST); Zephyr's MQTT library never treats an unanswered PINGREQ as dead
+(`unacked_ping` is only counted), so the hub kept writing into a dead socket until TCP gave up (9 retransmissions with
+exponential RTO = 3-5 min) while the broker's last will fired after 1.5x keepalive.
+Fixes: `CONFIG_MQTT_KEEPALIVE` 60 -> 30 (offline within 45 s of silence); the MQTT thread declares the session dead when a
+PINGREQ stays unanswered for 10 s or a publish fails hard, then reconnects with backoff 2/4/8/16/30 s (was a flat 30 s +
+wait for the next 10 s tick) and publishes state right after connecting; `CONFIG_NET_TCP_RETRY_COUNT` 9 -> 6 (~25 s).
+wifi.c: re-checks every 5 s while "offline" and recovers when the link is up with an IPv4 address but the L4 event was
+lost (instead of waiting for the 5-min reboot); a reboot by wifi.c is shown as `reset` = `wifi-offline` / `wifi-stuck`
+(LP RAM note) instead of plain `software`. Wi-Fi power save was left alone (BLE coexistence).
+The lux sentinel (node `0xFFFFFFFF` -> `living_room.lux` = -1) has been in the hub since 1.3.14 and is unchanged.
+Website: the live page keeps the last state in localStorage and paints it at once ("Cached data, updated X ago,
+connecting…") until the broker delivers; mqtt.js is self-hosted; the MQTT connect starts before the page is built.
+Rollback: `.claude-notes/rollback-web_app-1.3.24.signed.bin` (MCUboot also keeps the previous image in slot 1).

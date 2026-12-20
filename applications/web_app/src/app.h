@@ -28,6 +28,8 @@ uint32_t sampler_next_scan_at(void);
 /* --- wifi.c: station mode via wifi_credentials, online state via conn_mgr --- */
 int wifi_start(void);
 bool wifi_is_online(void);
+/* Why the hub rebooted itself ("wifi-offline", "wifi-stuck"), NULL if not by wifi.c; read once */
+const char *wifi_take_reboot_note(void);
 struct net_if *wifi_iface(void);
 
 /* --- lan_scan.c: ARP sweep of the local /24 + reverse DNS names --- */

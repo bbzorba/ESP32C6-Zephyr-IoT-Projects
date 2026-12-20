@@ -152,6 +152,13 @@ static void read_reset_cause(void)
 	for (size_t i = 0; i < ARRAY_SIZE(causes); i++) {
 		if (cause & causes[i].bit) {
 			reset_cause = causes[i].name;
+			if (causes[i].bit == RESET_SOFTWARE) {
+				const char *why = wifi_take_reboot_note();
+
+				if (why != NULL) {
+					reset_cause = why;
+				}
+			}
 			return;
 		}
 	}

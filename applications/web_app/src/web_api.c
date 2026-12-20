@@ -118,6 +118,13 @@ struct status_json {
 	struct lr_json living_room;
 	uint32_t mqtt_ok_at;
 	int32_t mqtt_err;
+	uint32_t mqtt_drops;
+	int32_t mqtt_why;
+	int32_t mqtt_why_rc;
+	uint32_t mqtt_pings;
+	uint32_t mqtt_pongs;
+	uint32_t mqtt_age;
+	uint32_t mqtt_rx;
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -186,6 +193,13 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_OBJECT(struct status_json, living_room, lr_descr),
 	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_ok_at, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_err, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_drops, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_why, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_why_rc, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_pings, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_pongs, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_age, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_rx, JSON_TOK_UINT),
 };
 
 /* --- /api/devices --- */
@@ -231,6 +245,16 @@ static void fill_status(void)
 	status.now = k_uptime_seconds();
 	status.mqtt_ok_at = mqtt_pub_last_ok();
 	status.mqtt_err = mqtt_pub_last_err();
+	mqtt_pub_drops(&status.mqtt_drops, &status.mqtt_why, &status.mqtt_why_rc);
+	{
+		uint32_t d[4];
+
+		mqtt_pub_diag(d);
+		status.mqtt_pings = d[0];
+		status.mqtt_pongs = d[1];
+		status.mqtt_age = d[2];
+		status.mqtt_rx = d[3];
+	}
 	strncpy(status.fw, ota_version(), sizeof(status.fw) - 1);
 	status.fw_confirmed = ota_confirmed();
 	strncpy(status.bl, bl_update_result(), sizeof(status.bl) - 1);

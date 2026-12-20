@@ -50,11 +50,14 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 #define BACKOFF_MIN_MS  2000
 #define BACKOFF_MAX_MS  30000
 /* A PINGREQ the broker leaves unanswered for this long means the TCP session
- * is dead. Zephyr's MQTT never notices that itself (unacked_ping is only
- * counted): the hub then waited for TCP to give up, 3-5 minutes with 9
- * retransmissions, while the broker published "offline" after 1.5x keepalive.
+ * is dead (the library only counts unacked_ping). Own extra PINGREQs and a
+ * CONNECT keepalive of 30 s were tried and made the public broker drop the
+ * session every 15-40 s (measured 2026-12-20): keepalive stays 60 s and the
+ * library's ping is only the safety net. The real cure for a silently dead
+ * TCP session is CONFIG_NET_TCP_RETRY_COUNT=6: the next state publish fails
+ * after ~25 s instead of 3-5 minutes (9 retransmissions) and we reconnect.
  */
-#define PING_TIMEOUT_MS 10000
+#define PING_TIMEOUT_MS 15000
 #define CONNACK_WAIT_MS 5000
 /* "online" again every minute: after a quick replug the broker can fire the
  * old connection's last will ("offline") after our new "online"
@@ -133,6 +136,32 @@ static struct mqtt_topic will_topic = {
 static struct mqtt_utf8 will_message = MQTT_UTF8_LITERAL("offline");
 
 static atomic_t last_err;
+/* Why the session was dropped last (1 poll error, 2 mqtt_input, 3 mqtt_live, 4 PINGRESP timeout, 5 publish) */
+static atomic_t drop_count, drop_why, drop_rc, pings, pongs, sess_age_s, sess_start_s, rx_pkts;
+
+static void dropped(int why, int rc)
+{
+	atomic_inc(&drop_count);
+	atomic_set(&drop_why, why);
+	atomic_set(&drop_rc, rc);
+	atomic_set(&sess_age_s, k_uptime_seconds() - atomic_get(&sess_start_s));
+	connected = false;
+}
+
+void mqtt_pub_diag(uint32_t *v)
+{
+	v[0] = (uint32_t)atomic_get(&pings);
+	v[1] = (uint32_t)atomic_get(&pongs);
+	v[2] = (uint32_t)atomic_get(&sess_age_s);
+	v[3] = (uint32_t)atomic_get(&rx_pkts);
+}
+
+void mqtt_pub_drops(uint32_t *count, int *why, int *rc)
+{
+	*count = (uint32_t)atomic_get(&drop_count);
+	*why = (int)atomic_get(&drop_why);
+	*rc = (int)atomic_get(&drop_rc);
+}
 
 int mqtt_pub_last_err(void)
 {
@@ -165,6 +194,9 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 		if (!connected) {
 			LOG_ERR("Broker refused connection (%d)", evt->result);
 		}
+		break;
+	case MQTT_EVT_PINGRESP:
+		atomic_inc(&pongs);
 		break;
 	case MQTT_EVT_DISCONNECT:
 		connected = false;
@@ -462,9 +494,9 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 				continue;
 			}
 			backoff_ms = BACKOFF_MIN_MS;
+			atomic_set(&sess_start_s, k_uptime_seconds());
 			ping_sent_ms = 0;
 			state_sent = false;
-			k_sem_give(&publish_sem);   /* state out at once, not at the next tick */
 		} else {
 			int left = MAX(mqtt_keepalive_time_left(&client), 0);
 
@@ -488,7 +520,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 					LOG_WRN("Publish failed (%d)", ret);
 					if (ret == -ENOTCONN || ret == -ECONNRESET || ret == -EPIPE ||
 					    ret == -ECONNABORTED || ret == -EIO || ret == -ETIMEDOUT) {
-						connected = false;
+						dropped(5, ret);
 					}
 				} else if (history_due()) {
 					/* A 5-minute bucket is complete: one message per series */
@@ -522,25 +554,39 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 		}
 
 		/* Handle PINGRESP/DISCONNECT, send PINGREQ when due */
-		if (zsock_poll(fds, 1, 0) > 0) {
+		/* Drain everything the broker sent. One packet per loop turn took one
+		 * sleep each: the 12 retained history parts after a connect (and the
+		 * PINGRESP queued behind them) sat unread for minutes, and the broker
+		 * dropped the slow consumer. */
+		for (int n = 0; n < 32 && connected && zsock_poll(fds, 1, 0) > 0; n++) {
+			int irc;
+
 			if (fds[0].revents & (ZSOCK_POLLERR | ZSOCK_POLLHUP | ZSOCK_POLLNVAL)) {
-				connected = false;
-			} else if (mqtt_input(&client) != 0) {
-				connected = false;
+				dropped(1, fds[0].revents);
+				break;
+			}
+			irc = mqtt_input(&client);
+			atomic_inc(&rx_pkts);
+			if (irc == -EAGAIN) {
+				break;
+			}
+			if (irc != 0) {
+				dropped(2, irc);
 			}
 		}
 		if (connected) {
 			ret = mqtt_live(&client);
 			if (ret == 0) {
+				atomic_inc(&pings);
 				ping_sent_ms = k_uptime_get();
 			} else if (ret != -EAGAIN) {
-				connected = false;
+				dropped(3, ret);
 			}
 			if (client.unacked_ping <= 0) {
 				ping_sent_ms = 0;
 			} else if (ping_sent_ms != 0 && k_uptime_get() - ping_sent_ms > PING_TIMEOUT_MS) {
 				LOG_WRN("No PINGRESP for %d s, session is dead", PING_TIMEOUT_MS / 1000);
-				connected = false;
+				dropped(4, client.unacked_ping);
 			}
 		}
 		if (!connected) {

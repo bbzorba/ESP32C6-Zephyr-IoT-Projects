@@ -157,6 +157,9 @@ void mqtt_pub_trigger_now(void);
 uint32_t mqtt_pub_last_ok(void);
 /* Result of the last broker connect attempt (0 = ok, negative errno). */
 int mqtt_pub_last_err(void);
+/* Dropped sessions since boot, reason code of the last one (mqtt_pub.c) and its value */
+void mqtt_pub_drops(uint32_t *count, int *why, int *rc);
+void mqtt_pub_diag(uint32_t *v);   /* pings, pongs, last session age s, mqtt_input calls */
 
 /* --- wallclock.c: Unix time from SNTP, for the MQTT "ts" field --- */
 /* Called on each sampler tick; starts an SNTP sync when one is due. */

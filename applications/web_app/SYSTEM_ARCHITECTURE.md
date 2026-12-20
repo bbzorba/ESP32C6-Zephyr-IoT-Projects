@@ -49,7 +49,7 @@ flowchart TD
     L --> H[Add to 5-min history bucket]
     H --> M{Wi-Fi + MQTT up?}
     M -- yes --> P[Publish state JSON if 60 s since the last<br/>+ history when a bucket closes]
-    M -- no --> R[Reconnect with backoff 2..30 s; dead session = PINGREQ unanswered 10 s; Wi-Fi reboot if offline 5 min]
+    M -- no --> R[Reconnect with backoff 2..30 s; dead session found by failed publish (TCP gives up after ~25 s) or PINGRESP missing 15 s; Wi-Fi reboot if offline 5 min]
     P --> Q{LAN scan due?}
     R --> Q
     Q -- every 10 min --> SC[Scan LAN devices]

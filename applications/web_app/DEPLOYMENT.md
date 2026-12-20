@@ -181,16 +181,21 @@ hub first (`make ota`), then the node (`make ota-node`). The kitchen RX140 gas n
 ## Hub 1.4.1 (MQTT drop-out fix)
 
 Symptom (2026-12-20 15:23): MQTT `status` "offline" for ~5 min while the hub answered ping, then back by itself.
-Cause: the MQTT TCP session died silently (no RST); Zephyr's MQTT library never treats an unanswered PINGREQ as dead
-(`unacked_ping` is only counted), so the hub kept writing into a dead socket until TCP gave up (9 retransmissions with
-exponential RTO = 3-5 min) while the broker's last will fired after 1.5x keepalive.
-Fixes: `CONFIG_MQTT_KEEPALIVE` 60 -> 30 (offline within 45 s of silence); the MQTT thread declares the session dead when a
-PINGREQ stays unanswered for 10 s or a publish fails hard, then reconnects with backoff 2/4/8/16/30 s (was a flat 30 s +
-wait for the next 10 s tick) and publishes state right after connecting; `CONFIG_NET_TCP_RETRY_COUNT` 9 -> 6 (~25 s).
-wifi.c: re-checks every 5 s while "offline" and recovers when the link is up with an IPv4 address but the L4 event was
-lost (instead of waiting for the 5-min reboot); a reboot by wifi.c is shown as `reset` = `wifi-offline` / `wifi-stuck`
-(LP RAM note) instead of plain `software`. Wi-Fi power save was left alone (BLE coexistence).
-The lux sentinel (node `0xFFFFFFFF` -> `living_room.lux` = -1) has been in the hub since 1.3.14 and is unchanged.
-Website: the live page keeps the last state in localStorage and paints it at once ("Cached data, updated X ago,
-connecting…") until the broker delivers; mqtt.js is self-hosted; the MQTT connect starts before the page is built.
+Cause: the MQTT TCP session died silently (no RST). Zephyr's MQTT library never treats an unanswered PINGREQ as dead
+(`unacked_ping` is only counted) and the hub only learned about it when TCP gave up: 9 retransmissions with exponential
+RTO = 3-5 min, while the broker's last will fired after 1.5x keepalive.
+Fixes:
+- `CONFIG_NET_TCP_RETRY_COUNT` 9 -> 6: a dead session makes the next publish fail after ~25 s; the MQTT thread then reconnects with
+  backoff 2/4/8/16/30 s (was a flat 30 s plus a wait for the next 10 s tick).
+- The MQTT thread drains all pending input each turn (was one packet per turn, so the 12 retained history parts after a connect
+  and any PINGRESP behind them stayed unread for minutes), treats a PINGRESP missing for 15 s or a hard publish error as a dead session.
+- wifi.c: re-checks every 5 s while "offline" and recovers when the link is up with an IPv4 address but the L4 event was lost
+  (instead of waiting for the 5-min reboot); a reboot by wifi.c shows as `reset` = `wifi-offline` / `wifi-stuck` (LP RAM note).
+- `/api/status` gains `mqtt_drops`, `mqtt_why` (1 poll error, 2 mqtt_input, 3 mqtt_live, 4 PINGRESP timeout, 5 publish), `mqtt_why_rc`,
+  `mqtt_pings`, `mqtt_pongs`, `mqtt_age` (length of the last session, s), `mqtt_rx`.
+Tried and rejected (public broker.hivemq.com): CONNECT keepalive 30 s, and an own PINGREQ every 25 s with keepalive 60 s. Both made
+the broker drop the session every 15-40 s (POLLERR, or PINGRESP never arriving); keepalive 60 s without extra pings stays up. Wi-Fi power
+save was left alone (BLE coexistence). The lux sentinel (node `0xFFFFFFFF` -> `living_room.lux` = -1) is in the hub since 1.3.14, unchanged.
+Website: the live page keeps the last state in localStorage and paints it at once ("Cached data, updated X ago, connecting…") until the
+broker delivers; mqtt.js is self-hosted; the MQTT connect starts before the page is built.
 Rollback: `.claude-notes/rollback-web_app-1.3.24.signed.bin` (MCUboot also keeps the previous image in slot 1).

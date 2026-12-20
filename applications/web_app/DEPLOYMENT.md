@@ -170,3 +170,10 @@ topology's kitchen -> broker "MQTT" link turn live. The hub needs no change.
    by ~60), `mqtt_err` is 0. The live page shows the hub offline only after 90 s
    without a message.
 4. The live page shows fresh data with no console errors.
+
+## Hub 1.4.0 (MQ-2 gas data from the plant node)
+
+New optional GATT characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` of the living-room node (node firmware 1.4.0).
+The hub works with node 1.3.x (no gas characteristic: logged once at info, gas_mv = -1). MQTT `living_room` and
+`/api/status` `living_room` gain `gas_mv`, `gas_alarm`, `gas_warmup`; a gas alarm publishes at once. Update order:
+hub first (`make ota`), then the node (`make ota-node`). The kitchen RX140 gas node is on hold (no sensor).

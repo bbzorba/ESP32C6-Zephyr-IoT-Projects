@@ -80,6 +80,9 @@ struct lr_json {
 	double lux;
 	int moisture[8]; /* percent, -1 = no reading */
 	size_t moisture_len;
+	int32_t gas_mv; /* MQ-2 AO mV, -1 = N/A */
+	bool gas_alarm;
+	bool gas_warmup;
 	uint32_t heartbeat;
 	uint32_t age_s;
 	int32_t rssi; /* dBm, 0 = unknown */
@@ -145,6 +148,9 @@ static const struct json_obj_descr lr_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct lr_json, online, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, lux, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_ARRAY(struct lr_json, moisture, 8, moisture_len, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, gas_mv, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, gas_alarm, JSON_TOK_TRUE),
+	JSON_OBJ_DESCR_PRIM(struct lr_json, gas_warmup, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, heartbeat, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, age_s, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct lr_json, rssi, JSON_TOK_NUMBER),
@@ -261,6 +267,9 @@ static void fill_status(void)
 	status.living_room = (struct lr_json){
 		.online = r.lr_online,
 		.lux = r.lr_online ? r.lux : 0,
+		.gas_mv = r.lr_gas_mv,
+		.gas_alarm = r.lr_gas_alarm,
+		.gas_warmup = r.lr_gas_warmup,
 		.heartbeat = r.lr_heartbeat,
 		.age_s = r.lr_age_s,
 		.rssi = r.lr_rssi,

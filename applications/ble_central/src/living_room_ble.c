@@ -59,18 +59,20 @@ static struct bt_uuid_128 svc_uuid = BT_UUID_INIT_128(LR_UUID_BASE(1));
 static struct bt_uuid_128 hb_uuid = BT_UUID_INIT_128(LR_UUID_BASE(2));
 static struct bt_uuid_128 lux_uuid = BT_UUID_INIT_128(LR_UUID_BASE(3));
 static struct bt_uuid_128 moist_uuid = BT_UUID_INIT_128(LR_UUID_BASE(4));
+static struct bt_uuid_128 gas_uuid = BT_UUID_INIT_128(LR_UUID_BASE(5));
 /* mcumgr SMP characteristic (BT_UUID_SMP_CHRC) */
 static struct bt_uuid_128 smp_uuid =
 	BT_UUID_INIT_128(BT_UUID_128_ENCODE(0xda2e7828, 0xfbce, 0x4e01, 0xae9e, 0x261174997c48));
 
 static struct bt_conn *conn;
-static struct lr_status st = { .rssi = LR_RSSI_NONE };
+static struct lr_status st = { .rssi = LR_RSSI_NONE, .gas_mv = -1 };
 static struct k_spinlock lock;
 
 static struct bt_gatt_discover_params disc;
-static struct bt_gatt_subscribe_params sub_hb, sub_lux, sub_moist;
-static struct bt_gatt_discover_params ccc_disc_hb, ccc_disc_lux, ccc_disc_moist;
+static struct bt_gatt_subscribe_params sub_hb, sub_lux, sub_moist, sub_gas;
+static struct bt_gatt_discover_params ccc_disc_hb, ccc_disc_lux, ccc_disc_moist, ccc_disc_gas;
 static int subscribed, subscribe_expected;
+static void (*gas_alarm_cb)(void);
 
 static struct k_work scan_work;
 static struct k_work_delayable check_work;
@@ -206,6 +208,33 @@ static uint8_t on_notify(struct bt_conn *c, struct bt_gatt_subscribe_params *p,
 		}
 		return BT_GATT_ITER_CONTINUE;
 	}
+	if (p == &sub_gas) {
+		/* exactly 4 bytes: u16 LE gas_mv (0xFFFF = N/A), flags, reserved */
+		if (len != 4) {
+			return BT_GATT_ITER_CONTINUE;
+		}
+		const uint8_t *g = data;
+		uint16_t mv = sys_get_le16(g);
+		bool alarm = g[2] & 0x01, warm = g[2] & 0x02, rising;
+		k_spinlock_key_t k = k_spin_lock(&lock);
+
+		rising = alarm && !(st.gas_valid && st.gas_alarm);
+		st.gas_valid = true;
+		st.gas_mv = mv == 0xFFFF ? -1 : mv;
+		st.gas_alarm = alarm;
+		st.gas_warmup = warm;
+		st.last_rx_ms = k_uptime_get();
+		k_spin_unlock(&lock, k);
+		LOG_INF("gas %d mV%s%s", mv == 0xFFFF ? -1 : (int)mv, alarm ? " ALARM" : "",
+			warm ? " warmup" : "");
+		if (rising) {
+			LOG_WRN("Gas alarm (MQ-2 %d mV)", mv == 0xFFFF ? -1 : (int)mv);
+			if (gas_alarm_cb) {
+				gas_alarm_cb();
+			}
+		}
+		return BT_GATT_ITER_CONTINUE;
+	}
 	if (p == &sub_moist) {
 		/* 1..LR_MOIST_MAX bytes, each 0..100 % or 255 (no reading). */
 		if (len < 1 || len > LR_MOIST_MAX) {
@@ -279,7 +308,7 @@ static int subscribe(struct bt_gatt_subscribe_params *p, struct bt_gatt_discover
 	return bt_gatt_subscribe(conn, p);
 }
 
-static uint16_t hb_handle, lux_handle, moist_handle;
+static uint16_t hb_handle, lux_handle, moist_handle, gas_handle;
 
 static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			   struct bt_gatt_discover_params *p)
@@ -293,6 +322,8 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 			lux_handle = chrc->value_handle;
 		} else if (!bt_uuid_cmp(chrc->uuid, &moist_uuid.uuid)) {
 			moist_handle = chrc->value_handle;
+		} else if (!bt_uuid_cmp(chrc->uuid, &gas_uuid.uuid)) {
+			gas_handle = chrc->value_handle;
 		} else if (!bt_uuid_cmp(chrc->uuid, &smp_uuid.uuid)) {
 			smp_handle = chrc->value_handle;
 		}
@@ -306,10 +337,14 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 		return BT_GATT_ITER_STOP;
 	}
 	subscribed = 0;
-	subscribe_expected = moist_handle ? 3 : 2;
+	subscribe_expected = 2 + (moist_handle ? 1 : 0) + (gas_handle ? 1 : 0);
+	if (!gas_handle) {
+		LOG_INF("No gas characteristic (node firmware < 1.4.0), continuing without");
+	}
 	if (subscribe(&sub_hb, &ccc_disc_hb, hb_handle) ||
 	    subscribe(&sub_lux, &ccc_disc_lux, lux_handle) ||
-	    (moist_handle && subscribe(&sub_moist, &ccc_disc_moist, moist_handle))) {
+	    (moist_handle && subscribe(&sub_moist, &ccc_disc_moist, moist_handle)) ||
+	    (gas_handle && subscribe(&sub_gas, &ccc_disc_gas, gas_handle))) {
 		LOG_WRN("subscribe request failed");
 		bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	}
@@ -318,7 +353,7 @@ static uint8_t on_discover(struct bt_conn *c, const struct bt_gatt_attr *attr,
 
 static void start_discovery(struct bt_conn *c)
 {
-	hb_handle = lux_handle = moist_handle = 0;
+	hb_handle = lux_handle = moist_handle = gas_handle = 0;
 	smp_handle = 0;
 	memset(&disc, 0, sizeof(disc));
 	disc.func = on_discover;
@@ -362,6 +397,9 @@ static void disconnected(struct bt_conn *c, uint8_t reason)
 	k_spinlock_key_t k = k_spin_lock(&lock);
 
 	st.connected = false;
+	st.gas_valid = false; /* stale until the next notification */
+	st.gas_mv = -1;
+	st.gas_alarm = st.gas_warmup = false;
 	smp_subscribed = false;
 	mtu_done = false;
 	smp_handle = 0;
@@ -675,6 +713,11 @@ void lr_ble_get(struct lr_status *out)
 
 	*out = st;
 	k_spin_unlock(&lock, k);
+}
+
+void lr_ble_set_gas_alarm_cb(void (*cb)(void))
+{
+	gas_alarm_cb = cb;
 }
 
 void lr_ble_poll_rssi(void)

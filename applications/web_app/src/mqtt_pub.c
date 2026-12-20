@@ -38,6 +38,7 @@
 #endif
 
 #include "app.h"
+#include "living_room_ble.h"
 
 LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 
@@ -133,6 +134,14 @@ int mqtt_pub_last_err(void)
 uint32_t mqtt_pub_last_ok(void)
 {
 	return atomic_get(&last_ok_s);
+}
+
+static atomic_t force_state;
+
+void mqtt_pub_trigger_now(void)
+{
+	atomic_set(&force_state, 1);
+	k_sem_give(&publish_sem);
 }
 
 void mqtt_pub_trigger(void)
@@ -332,6 +341,15 @@ static int publish_state(void)
 	int ret;
 
 	sensors_get(&r);
+	{
+		/* gas: live values, so an alarm-triggered publish carries the alarm */
+		struct lr_status lr;
+
+		lr_ble_get(&lr);
+		r.lr_gas_mv = (r.lr_online && lr.gas_valid) ? lr.gas_mv : -1;
+		r.lr_gas_alarm = r.lr_online && lr.gas_valid && lr.gas_alarm;
+		r.lr_gas_warmup = r.lr_online && lr.gas_valid && lr.gas_warmup;
+	}
 	if (iface != NULL) {
 		(void)net_mgmt(NET_REQUEST_WIFI_IFACE_STATUS, iface, &wst, sizeof(wst));
 	}
@@ -384,9 +402,11 @@ static int publish_state(void)
 	}
 	len += snprintf(payload + len, sizeof(payload) - len,
 			"\"hub\":%s,\"env\":%s,\"living_room\":{\"online\":%s,\"lux\":%.1f,"
-			"\"moisture\":[%s],\"age_s\":%u,\"rssi\":%d},\"nodes\":",
+			"\"moisture\":[%s],\"gas_mv\":%d,\"gas_alarm\":%s,\"gas_warmup\":%s,"
+			"\"age_s\":%u,\"rssi\":%d},\"nodes\":",
 			hub_buf, env_buf, r.lr_online ? "true" : "false", r.lr_online ? r.lux : 0.0,
-			moist_buf, (unsigned int)r.lr_age_s, r.lr_rssi);
+			moist_buf, (int)r.lr_gas_mv, r.lr_gas_alarm ? "true" : "false",
+			r.lr_gas_warmup ? "true" : "false", (unsigned int)r.lr_age_s, r.lr_rssi);
 	ret = nodes_encode(payload + len, sizeof(payload) - len - 1);
 	if (ret) {
 		return ret;
@@ -403,7 +423,7 @@ static int publish_state(void)
 
 static bool state_due(void)
 {
-	return !state_sent ||
+	return atomic_cas(&force_state, 1, 0) || !state_sent ||
 	       k_uptime_get() - state_sent_ms >= CONFIG_APP_MQTT_STATE_INTERVAL_S * 1000LL - SLACK_MS;
 }
 

@@ -133,6 +133,7 @@ int main(void)
 	calib_init();
 	http_server_start();
 	wifi_start();
+	lr_ble_set_gas_alarm_cb(mqtt_pub_trigger_now);
 	if (lr_ble_start()) {
 		LOG_WRN("BLE central not started, living room disabled");
 	}

@@ -158,6 +158,9 @@ void sensors_sample(void)
 		r.lux = lr.milli_lux == 0xFFFFFFFFu ? -1.0 : lr.milli_lux / 1000.0;
 		r.lr_moist_n = MIN(lr.moist_n, sizeof(r.lr_moist));
 		memcpy(r.lr_moist, lr.moist, r.lr_moist_n);
+		r.lr_gas_mv = (r.lr_online && lr.gas_valid) ? lr.gas_mv : -1;
+		r.lr_gas_alarm = r.lr_online && lr.gas_valid && lr.gas_alarm;
+		r.lr_gas_warmup = r.lr_online && lr.gas_valid && lr.gas_warmup;
 		r.lr_rssi = (lr.rssi != LR_RSSI_NONE && lr.rssi_ms != 0 &&
 			     k_uptime_get() - lr.rssi_ms < 120000) ? lr.rssi : 0;
 	}

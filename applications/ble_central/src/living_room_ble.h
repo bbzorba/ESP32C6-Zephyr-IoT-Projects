@@ -9,6 +9,9 @@
  *   light_lux  a7c10003-...  uint32 LE milli-lux, notify
  *   moisture   a7c10004-...  N x uint8 soil moisture % (255 = no reading), notify
  *              (optional: older node firmware without it still works)
+ *   gas        a7c10005-...  MQ-2: uint16 LE gas_mv (0xFFFF = N/A), uint8 flags
+ *              (bit0 alarm, bit1 warmup), uint8 reserved; read+notify, 60 s and on
+ *              alarm change (optional, node firmware >= 1.4.0)
  * Link is encrypted (LESC Just Works) before subscribing.
  */
 #ifndef LIVING_ROOM_BLE_H_
@@ -31,6 +34,10 @@ struct lr_status {
 	uint32_t milli_lux;   /* last lux value (milli-lux) */
 	uint8_t moist_n;      /* number of soil sensors reported (0 = none/unsupported) */
 	uint8_t moist[LR_MOIST_MAX]; /* percent, LR_MOIST_INVALID = no reading */
+	bool gas_valid;       /* a gas notification (exactly 4 bytes) arrived on this connection */
+	int32_t gas_mv;       /* MQ-2 AO millivolts, -1 = N/A or unknown */
+	bool gas_alarm;
+	bool gas_warmup;
 	int64_t last_rx_ms;   /* k_uptime_get() of the last notification */
 	int8_t rssi;          /* dBm the hub receives the node with (link, else last advert), LR_RSSI_NONE = unknown */
 	int64_t rssi_ms;      /* k_uptime_get() of that measurement */
@@ -38,6 +45,8 @@ struct lr_status {
 
 int lr_ble_start(void);
 void lr_ble_get(struct lr_status *out);
+/* Called (from the BT RX context, keep it short) on a gas alarm rising edge */
+void lr_ble_set_gas_alarm_cb(void (*cb)(void));
 /* Reads the RSSI of the live link (HCI Read RSSI) into lr_status.rssi. Blocking:
  * call from a thread, not from a BT callback or the system work queue.
  */

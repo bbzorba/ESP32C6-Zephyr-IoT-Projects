@@ -10,10 +10,10 @@ Workspace: WSL `/home/bbzorba/work/ESP32/ESP32C6-Zephyr-IoT-Projects` (moved fro
 | Node | Hardware | Role | Sensors | Link to hub | Repo |
 |---|---|---|---|---|---|
 | Home Hub | ESP32-C6 DevKitC, Zephyr + MCUboot | Collects, serves, publishes | BME688, SCD40 (Bedroom, I2C0 GPIO6/7), die temp | — | ESP32C6-Zephyr-IoT-Projects `applications/web_app` |
-| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s (basak-plant-world-BLE 1.3.2: wired S2 Money Tree, S3 Peace Lily, S4 Monstera (mask 0x0E), S1 Snake Plant not wired (N/A); no console/logging in deployed builds (debug.conf); hub reads the link RSSI once a minute (living_room.rssi). 1.3.1: (light sensor missing -> lux sentinel 0xFFFFFFFF; hub reports lux -1 = N/A; per-header moisture calibration; was ble_plant_tracker): `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-BLE` |
+| Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s; **MQ-2 gas sensor on S6/P1.06 (AO via divider; node firmware 1.4.0)**: gas characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` (READ+NOTIFY, encrypted, 4 bytes: uint16 LE gas_mv, 0xFFFF = N/A; flags bit0 alarm, bit1 warm-up; reserved), notified every 60 s and at once on an alarm change; hub 1.4.0 subscribes optionally (node 1.3.x without it keeps working) (basak-plant-world-BLE 1.3.2: wired S2 Money Tree, S3 Peace Lily, S4 Monstera (mask 0x0E), S1 Snake Plant not wired (N/A); no console/logging in deployed builds (debug.conf); hub reads the link RSSI once a minute (living_room.rssi). 1.3.1: (light sensor missing -> lux sentinel 0xFFFFFFFF; hub reports lux -1 = N/A; per-header moisture calibration; was ble_plant_tracker): `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-BLE` |
 | Living-room node, Wi-Fi variant (**planned, not deployed**) | nRF54L15 DK + ESP-01S (ESP8266, Espressif AT firmware over UART), NCS/Zephyr + MCUboot | Wi-Fi station, MQTT client (no BLE, no hub in the path) | same sensors as the BLE node; sensor I2C on I2C22 (P1.12/P1.11), S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115; ESP-01S on UARTE00 (TX P2.08, RX P2.10, RST P2.06), TLS runs on the nRF | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/living_room/state` (JSON ts/fw/lux/moisture/rssi/uptime_s, every 60 s) and `.../living_room/status` (online, Last Will offline). Firmware basak-plant-world-WiFi 1.5.0, builds, untested on hardware (ESP-01S not yet connected). Replaces the BLE node + hub BLE central when deployed. | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-WiFi` |
 | i.MX node (Drone/Rover) | NXP FRDM i.MX 8M Plus, Linux + ArduPilot on the M7 | Reports board metrics and MAVLink values (M7 online, GPS fix/satellites, altitude, attitude, battery, sensor health) | CPU temp, Wi-Fi, M7 via RPMsg | **Direct MQTT (since 2026-12-14):** publishes itself to broker.hivemq.com:8883 (TLS) `rover/state` every 60 s (~45 values), `rover/history` (24 h M7/health strips) every 5 min, `rover/status` online/LWT; the website prefers it. **Still also** HTTP POST `/api/node` every 60 s, `X-Hub-Token` (16 sensors max), hub keeps a 24 h M7/health history (1.3.17+); redundant now, to be dropped in hub fw 1.3.19 | Python `/usr/bin/home_hub_node` (systemd `home-hub-node`, Yocto image, FRDM-iMX8MPlus-Yocto `apps/home_hub_node`) |
-| Kitchen gas node | Renesas FPB-RX140 + ESP-01S (ESP8266 AT), Zephyr | Wi-Fi station, MQTT client (no hub in the path), 5 V from the FPB-RX140 USB | MQ-2 smoke/LPG/flammable gas via ADC (heater 5 V from J7 pin 3), gas_mv + alarm + warm-up | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/kitchen/state` (JSON node/fw/uptime_s/ts/rssi/gas_mv/gas_alarm/warmup/ack/sw1, fw 1.1.0) and `.../kitchen/status` (online, Last Will offline). Hub is not involved. | Renesas-RX140-Zephyr-LP-Applications `applications/kitchen_node` |
+| Kitchen gas node (**on hold, no sensor fitted**: the MQ-2 moved to the living-room plant node) | Renesas FPB-RX140 + ESP-01S (ESP8266 AT), Zephyr | Wi-Fi station, MQTT client (no hub in the path), 5 V from the FPB-RX140 USB | MQ-2 smoke/LPG/flammable gas via ADC (heater 5 V from J7 pin 3), gas_mv + alarm + warm-up | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/kitchen/state` (JSON node/fw/uptime_s/ts/rssi/gas_mv/gas_alarm/warmup/ack/sw1, fw 1.1.0) and `.../kitchen/status` (online, Last Will offline). Hub is not involved. | Renesas-RX140-Zephyr-LP-Applications `applications/kitchen_node` |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 
 ## Block diagram
@@ -23,7 +23,7 @@ flowchart LR
     subgraph LAN["Home LAN"]
         BME["BME688 + SCD40<br/>(Bedroom)"] -- I2C0 --> HUB["ESP32-C6 Home Hub<br/>HTTP :80 · BLE central · MQTT client"]
         TSL["TSL2591 + 6x HW390 soil<br/>(ADS1115 for S2-S5)<br/>(Living room)"] -- "I2C22 / SAADC" --> NRF["nRF54L15 node<br/>BLE peripheral"]
-        NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux + moisture" --> HUB
+        NRF -- "BLE GATT (encrypted)<br/>heartbeat + lux + moisture + MQ-2 gas" --> HUB
         IMX["i.MX 8M Plus node"] -- "HTTP POST /api/node<br/>X-Hub-Token (legacy relay)" --> HUB
         LANB["LAN browser"] -- "HTTP /api/* + X-Hub-Token" --> HUB
         PC["Dev PC (WSL)"] -- "POST /api/ota/open + token,<br/>then mcumgr UDP 1337 (OTA)<br/>USB/J-Link" --> HUB
@@ -35,7 +35,7 @@ flowchart LR
     HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
     NRFW["nRF54L15 + ESP-01S (ESP8266 AT)<br/>Wi-Fi node (planned, not deployed)"] -. "MQTT over TLS :8883<br/>living_room/state 60 s · living_room/status" .-> BRK
     IMX -- "MQTT over TLS :8883<br/>rover/state 60 s · rover/history 5 min · rover/status" --> BRK
-    KIT["Kitchen gas node<br/>RX140 + ESP-01S + MQ-2"] -- "MQTT over TLS :8883<br/>kitchen/state 60 s · kitchen/status (direct, no hub)" --> BRK
+    KIT["Kitchen gas node (on hold, no sensor)<br/>RX140 + ESP-01S"] -- "MQTT over TLS :8883<br/>kitchen/state 60 s · kitchen/status (direct, no hub)" --> BRK
     BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Kitchen · Hub · 24 h charts"]
 ```
 
@@ -57,7 +57,7 @@ flowchart TD
     SC --> T
 
     subgraph ASYNC["Async on the hub"]
-        B1[BLE: scan → connect → pair → subscribe] --> B2[Notify: heartbeat / lux / moisture → cache]
+        B1[BLE: scan → connect → pair → subscribe] --> B2[Notify: heartbeat / lux / moisture / gas (optional) → cache; gas alarm rising edge → WRN + publish at once]
         B2 -. link lost .-> B1
         N1[HTTP POST /api/node] --> N2{Token OK?} -- yes --> N3[Store node report]
         N2 -- no --> N4[401 + failed-auth count / lockout]
@@ -127,3 +127,12 @@ extended by each command) or within 5 min after boot (escape hatch). Open
 items: the broker is public (anyone can read/publish the topics); mcumgr itself
 is unencrypted and open to the LAN inside a window. Details:
 `/mnt/f/dev/.claude-notes/hub-security-report.md`.
+
+## Gas data flow (MQ-2 on the living-room plant node, hub 1.4.0)
+
+Node (nRF54L15, MQ-2 AO on S6/P1.06) -> GATT characteristic `a7c10005-...` (60 s + on alarm change) -> hub
+`living_room_ble.c` (optional characteristic, exactly 4 bytes else ignored; -1 = N/A) -> `living_room` object in
+`<prefix>/state` (MQTT, retained) and `/api/status`: `gas_mv` (int, -1 = N/A/unknown/offline/stale), `gas_alarm`
+(bool), `gas_warmup` (bool). A rising alarm edge is logged at WRN and publishes the state immediately. When the node
+disconnects or is offline (>90 s) the values read -1/false like the other node values.
+Example: `"living_room":{"online":true,"lux":120.0,"moisture":[-1,41,83,47,-1,-1],"gas_mv":420,"gas_alarm":false,"gas_warmup":false,"age_s":12,"rssi":-82}`

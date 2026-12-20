@@ -84,6 +84,9 @@ struct readings {
 	double lux;             /* living room light (TSL2591) */
 	uint8_t lr_moist_n;     /* soil sensors reported by the node (0 = none) */
 	uint8_t lr_moist[8];    /* percent 0..100, 255 = no reading */
+	int32_t lr_gas_mv;      /* MQ-2 AO mV, -1 = N/A / unknown (node < 1.4.0, offline, warm-up not read) */
+	bool lr_gas_alarm;
+	bool lr_gas_warmup;
 	int lr_rssi;            /* dBm the hub receives the node with, 0 = unknown (none in the last 2 min) */
 	int8_t m7_state;        /* Drone/Rover node (i.MX): M7 1 = responding, 0 = not, -1 = no report */
 	int8_t health_state;    /* ArduPilot sensor health: 1 = healthy, 0 = unhealthy, -1 = N/A */
@@ -146,6 +149,8 @@ const char *bl_update_result(void);
 /* --- mqtt_pub.c: readings to the MQTT broker for the live web page --- */
 /* Called on each sampler tick; the publish happens in the MQTT thread. */
 void mqtt_pub_trigger(void);
+/* Publishes the state right away (gas alarm), not at the next interval */
+void mqtt_pub_trigger_now(void);
 /* Uptime (s) of the last successful state publish, 0 = none yet. */
 uint32_t mqtt_pub_last_ok(void);
 /* Result of the last broker connect attempt (0 = ok, negative errno). */

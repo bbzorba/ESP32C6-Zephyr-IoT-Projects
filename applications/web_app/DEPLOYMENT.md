@@ -95,6 +95,11 @@ holds an *authenticated* bond for the hub, which a Just Works pairing cannot rep
 hub tries Just Works once, is refused and switches to the passkey by itself (node back online in ~15 s;
 verified). **Do not make the passkey pairing the boot-time default**: that variant (hub 1.3.19 first build)
 never came online and MCUboot rolled it back (cause not found; no hub serial available).
+Speed (hub 1.4.3): the hub's ATT MTU is 247 (`CONFIG_BT_L2CAP_TX_MTU=247`, `BT_BUF_ACL_RX/TX_SIZE=251`; was 65, +3.3 KB
+RAM, sram0 95.9 %); the relay writes MTU-3 bytes per connection event and uses the MTU actually negotiated (a peer with
+a small MTU gets small writes, nothing to configure). 184 KB image: upload 294 s -> 176 s, whole `make ota-node`
+324 s -> 199 s (twice, repeatable). Hub 1.4.2 fixed "hub cannot connect to node 1.4.0": the four characteristic
+subscriptions were started at once and exhausted the ATT request buffers; they now run one after the other.
 `GET /api/node-ota/status` also shows the BLE link parameters (`ci` x1.25 ms, `lat`, `to` x10 ms, `perr`).
 Link tuning results (30-minute windows, hub RSSI of the node; details in the node's README): node TX +8 dBm
 -90 -> -82.5 dBm (kept); hub TX +9 dBm no gain (reverted, `CONFIG_APP_BLE_TX_PWR_DBM`, default 3 = controller default).

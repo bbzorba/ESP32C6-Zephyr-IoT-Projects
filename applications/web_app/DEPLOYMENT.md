@@ -151,7 +151,7 @@ FRDM-iMX8MPlus-Yocto `docs/IMX_NODE_PROTOCOL.md` section 5. Build/deploy: FRDM-i
 Check: subscribe to `bbzorba/home-hub/v1/rover/#`; the live page's Drone/Rover tab and the Hub
 topology's i.MX -> broker "MQTT" link turn live.
 
-## Bathroom light node (FPB-RX140 + ESP-01S + TSL2591; MQ-2 optional) — `Renesas-RX140-Zephyr-LP-Applications` `applications/bathroom_node`
+## Bathroom node (FPB-RX140 + ESP-01S + TSL2591; MQ-2 optional) — `Renesas-RX140-Zephyr-LP-Applications` `applications/bathroom_node`
 
 Standalone node: powered over the FPB-RX140 USB (the MQ-2 heater uses 5 V from J7 pin 3), no
 external supply. It publishes **directly to the MQTT broker** over TLS (not via the hub):
@@ -159,6 +159,8 @@ retained `bbzorba/home-hub/v1/bathroom/state` (every 60 s and on alarm change) a
 `.../bathroom/status` (online / last will offline). Build and flash from that repo (Zephyr, FPB-RX140).
 Check: subscribe to `bbzorba/home-hub/v1/bathroom/#`; the live page's Bathroom tab and the Hub
 topology's bathroom -> broker "MQTT" link turn live. The hub needs no change.
+Log without a USB-UART adapter: `tools/bathroom_log.sh` in that repo (topic `.../bathroom/log`, fw 1.5.0 or later).
+Jumper J4: open only for flashing over the board's USB, closed for normal use (else no start after a power cut).
 
 ## Website — `bbzorba.github.io`
 
@@ -181,7 +183,7 @@ topology's bathroom -> broker "MQTT" link turn live. The hub needs no change.
 New optional GATT characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` of the living-room node (node firmware 1.4.0).
 The hub works with node 1.3.x (no gas characteristic: logged once at info, gas_mv = -1). MQTT `living_room` and
 `/api/status` `living_room` gain `gas_mv`, `gas_alarm`, `gas_warmup`; a gas alarm publishes at once. Update order:
-hub first (`make ota`), then the node (`make ota-node`). The RX140 node is the bathroom light node (TSL2591, lux).
+hub first (`make ota`), then the node (`make ota-node`). The RX140 node is the bathroom node (TSL2591, lux).
 
 ## Hub 1.4.1 (MQTT drop-out fix)
 

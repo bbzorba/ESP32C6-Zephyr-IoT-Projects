@@ -117,6 +117,13 @@ BME688 board has them; with the SCD40 alone, its board must have them too.
 
 3.3 V only. A missing sensor is looked for again every 30 s, so sensors can
 be connected (or re-seated) while the hub runs; no reset needed.
+A BME688 that stops answering or returns nonsense gets an I2C bus clear and
+a soft reset before it is initialised again (also after a hub reboot, which
+doesn't cut the sensor's power). `/api/status` `env.err`, `env.err_at`,
+`env.fails` and `env.recoveries` show the last error since boot: -5 no
+answer on I2C, -11 answers but no new data, -34 nonsense values, -19 never
+found. If CS loses its 3V3 even briefly, the chip switches to SPI until its
+power is removed: only re-seating CS and power-cycling the hub helps then.
 The BME688/BME680 gas heater is switched off after each sensor init (the
 driver would heat the plate to 320 °C on every reading, which makes
 temperature read high and humidity low). A BME680 (e.g. CJMCU-680) works

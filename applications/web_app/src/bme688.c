@@ -12,6 +12,12 @@
  * The overlay declares the sensor at both possible addresses (0x76 and
  * 0x77); whichever one answers is used. A missing sensor is looked for again
  * every 30 s, so it can be connected while the hub runs.
+ *
+ * A sensor that answered before and then failed gets an I2C bus clear and a
+ * soft reset before the driver is initialised again: the driver never resets
+ * the chip, and neither does a hub reboot (the sensor keeps its 3.3 V), so a
+ * hung sensor would stay hung until the next power cut. Not recoverable from
+ * here: a glitch on CS switches the chip to SPI until its power is removed.
  */
 
 #include <errno.h>
@@ -42,10 +48,41 @@ static const struct i2c_dt_spec buses[] = {
  * value isn't used, so the heater is switched off after every (re)init.
  */
 #define REG_CTRL_GAS_1 0x71
+#define REG_SOFT_RESET 0xe0
+#define CMD_SOFT_RESET 0xb6
+#define SOFT_RESET_MS  10       /* start-up time is 2 ms */
 
 static const struct device *sensor;     /* the one that answers, NULL = none */
 static bool lost;                       /* answered before, then failed */
+static bool answered;                   /* read OK since boot */
 static uint32_t calls;
+static struct bme688_diag diag;         /* sampler thread writes, HTTP reads */
+static uint32_t fails_at_ok;            /* diag.fails at the last good read */
+
+void bme688_diag_get(struct bme688_diag *d)
+{
+	*d = diag;
+}
+
+static void read_failed(int err)
+{
+	diag.err = err;
+	diag.err_at = k_uptime_seconds();
+	diag.fails++;
+	sensor = NULL;
+	lost = true;
+	calls = 0;      /* look for it on the next tick */
+}
+
+/* Brings a hung sensor back to its power-on state. Failures are ignored: the
+ * address may be the unused one, and the probe that follows decides.
+ */
+static void reset_chip(const struct i2c_dt_spec *bus)
+{
+	if (i2c_reg_write_byte_dt(bus, REG_SOFT_RESET, CMD_SOFT_RESET) == 0) {
+		k_msleep(SOFT_RESET_MS);
+	}
+}
 
 /* Looks for the sensor on every SENSOR_PROBE_TICKS-th call while it is
  * missing, so it can be plugged in (or re-seated) without a reset.
@@ -55,7 +92,18 @@ static const struct device *find_sensor(void)
 	if (sensor != NULL || calls++ % SENSOR_PROBE_TICKS != 0) {
 		return sensor;
 	}
+	if (!answered) {
+		/* Also after a hub reboot: the sensor may have hung before it */
+		lost = true;
+	}
+	if (lost) {
+		(void)i2c_recover_bus(buses[0].bus);
+		k_msleep(1);    /* the controller clocks the bus free on its own */
+	}
 	for (size_t i = 0; i < ARRAY_SIZE(candidates); i++) {
+		if (lost) {
+			reset_chip(&buses[i]);
+		}
 		if (sensor_probe(candidates[i], lost)) {
 			sensor = candidates[i];
 			lost = false;
@@ -65,6 +113,10 @@ static const struct device *find_sensor(void)
 			LOG_INF("BME688/BME680 found: %s (gas heater off)", sensor->name);
 			return sensor;
 		}
+	}
+	if (diag.err == 0) {
+		diag.err = -ENODEV;
+		diag.err_at = k_uptime_seconds();
 	}
 	if (calls == 1) {
 		LOG_WRN("No BME688 on I2C0 (0x76/0x77), retrying every %d s",
@@ -141,10 +193,8 @@ int bme688_read(struct readings *r)
 	ret = sensor_sample_fetch(dev);
 	if (ret) {
 		/* Off the bus: look for it again (with a fresh driver init) */
-		LOG_WRN("BME688 read failed (%d), looking for it again", ret);
-		sensor = NULL;
-		lost = true;
-		calls = 0;
+		LOG_WRN("BME688 read failed (%d), resetting it", ret);
+		read_failed(ret);
 		return ret;
 	}
 
@@ -172,10 +222,14 @@ int bme688_read(struct readings *r)
 		LOG_WRN("BME688 values out of range (%d.%02d C, %d %%, %d hPa), re-initialising",
 			(int)r->temp_c, abs((int)(r->temp_c * 100)) % 100, (int)r->humidity,
 			(int)r->pressure_hpa);
-		sensor = NULL;
-		lost = true;
-		calls = 0;
-		return -EIO;
+		read_failed(-ERANGE);
+		return -ERANGE;
 	}
+	if (diag.fails != fails_at_ok) {
+		fails_at_ok = diag.fails;
+		diag.recoveries++;
+		LOG_INF("BME688 reads again after a failure");
+	}
+	answered = true;
 	return 0;
 }

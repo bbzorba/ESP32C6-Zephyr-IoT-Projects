@@ -197,6 +197,17 @@ void scd40_status(char *buf, size_t len, int *pressure_hpa);
 /* --- bme688.c: BME688 on I2C0 --- */
 /* Fills the environment fields of r. 0 on success, -ENODEV if no sensor. */
 int bme688_read(struct readings *r);
+/* Failures since boot (/api/status "env"): err is the last error, kept after
+ * recovery: -5 no answer on I2C, -11 answers but no new data, -34 nonsense
+ * values, -19 never found; 0 = none.
+ */
+struct bme688_diag {
+	int32_t err;
+	uint32_t err_at;        /* uptime seconds */
+	uint32_t fails;         /* failed reads */
+	uint32_t recoveries;    /* times it read again after failing */
+};
+void bme688_diag_get(struct bme688_diag *d);
 /* Temperature, humidity and pressure with the stored calibration offsets */
 void bme688_apply_calib(struct readings *r);
 

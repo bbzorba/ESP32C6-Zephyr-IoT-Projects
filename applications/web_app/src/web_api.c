@@ -64,6 +64,10 @@ struct env_json {
 	uint32_t co2_ppm;
 	int32_t co2_pressure_hpa;
 	char co2_cal[48];
+	int32_t err;            /* BME688 failures, see struct bme688_diag */
+	uint32_t err_at;
+	uint32_t fails;
+	uint32_t recoveries;
 };
 
 struct wifi_json {
@@ -140,6 +144,10 @@ static const struct json_obj_descr env_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ppm, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct env_json, co2_pressure_hpa, JSON_TOK_NUMBER),
 	JSON_OBJ_DESCR_PRIM(struct env_json, co2_cal, JSON_TOK_STRING_BUF),
+	JSON_OBJ_DESCR_PRIM(struct env_json, err, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct env_json, err_at, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, fails, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, recoveries, JSON_TOK_UINT),
 };
 
 static const struct json_obj_descr wifi_descr[] = {
@@ -231,7 +239,7 @@ static const struct json_obj_descr devices_descr[] = {
  */
 static struct status_json status;
 static struct devices_json devices;
-static char status_buf[1408];
+static char status_buf[1536];
 static char devices_buf[CONFIG_APP_MAX_DEVICES * 160 + 64];
 
 static void fill_status(void)
@@ -286,6 +294,15 @@ static void fill_status(void)
 
 		scd40_status(status.env.co2_cal, sizeof(status.env.co2_cal), &hpa);
 		status.env.co2_pressure_hpa = hpa;
+	}
+	{
+		struct bme688_diag d;
+
+		bme688_diag_get(&d);
+		status.env.err = d.err;
+		status.env.err_at = d.err_at;
+		status.env.fails = d.fails;
+		status.env.recoveries = d.recoveries;
 	}
 
 	status.living_room = (struct lr_json){

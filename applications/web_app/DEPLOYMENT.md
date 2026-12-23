@@ -156,11 +156,13 @@ topology's i.MX -> broker "MQTT" link turn live.
 Standalone node: powered over the FPB-RX140 USB (the MQ-2 heater uses 5 V from J7 pin 3), no
 external supply. It publishes **directly to the MQTT broker** over TLS (not via the hub):
 retained `bbzorba/home-hub/v1/bathroom/state` (every 60 s and on alarm change) and
-`.../bathroom/status` (online / last will offline). Build and flash from that repo (Zephyr, FPB-RX140).
+`.../bathroom/status` (online / last will offline).
+Update over the air (fw 1.6.0 or later, from that repo; details in its `applications/bathroom_node/OTA.md`):
+`applications/bathroom_node/tools/build.sh`, then `applications/bathroom_node/tools/ota.py` (bootloader: `--bootloader`).
 Check: subscribe to `bbzorba/home-hub/v1/bathroom/#`; the live page's Bathroom tab and the Hub
 topology's bathroom -> broker "MQTT" link turn live. The hub needs no change.
 Log without a USB-UART adapter: `tools/bathroom_log.sh` in that repo (topic `.../bathroom/log`, fw 1.5.0 or later).
-Jumper J4: open only for flashing over the board's USB, closed for normal use (else no start after a power cut).
+Jumper J4: open only for a rescue flash over the board's USB, closed for normal use (else no start after a power cut).
 
 ## Website — `bbzorba.github.io`
 

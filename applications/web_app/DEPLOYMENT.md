@@ -155,7 +155,8 @@ topology's i.MX -> broker "MQTT" link turn live.
 
 Standalone node (the bathroom node until 2026-12-24), powered over USB. Once a minute it wakes up, measures, publishes
 **directly to the MQTT broker** over TLS (not via the hub) and sleeps: retained `bbzorba/home-hub/v1/study_room/state` and
-`.../study_room/status` (online / last will offline).
+`.../study_room/status` (online / last will offline), `.../study_room/history` (24 h, 5 min averages, also kept in its flash:
+a power cut loses at most the running 5 min).
 Update over the air (from that repo; details in its `applications/study_room_node/OTA.md`):
 `applications/study_room_node/tools/build.sh`, then `applications/study_room_node/tools/ota.py` (bootloader: `--bootloader`). It waits
 until the node is awake, so it takes 1-2 minutes.

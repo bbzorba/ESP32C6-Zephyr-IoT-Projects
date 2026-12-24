@@ -22,6 +22,7 @@ target_sources(app PRIVATE
   src/mqtt_pub.c
   src/wallclock.c
   src/history.c
+  src/hist_flash.c
   src/ota.c
   src/bl_update.c
   src/node_ota.c
@@ -67,3 +68,6 @@ generate_inc_file_for_target(
   ${ZEPHYR_BINARY_DIR}/include/generated/index.html.gz.inc
   --gzip
 )
+
+# wifi.c notes the reason of every Wi-Fi disconnect
+zephyr_ld_options(-Wl,--wrap=esp_wifi_event_handler)

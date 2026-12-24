@@ -8,8 +8,8 @@
  *                    "ts" is the sample time in Unix seconds (UTC), sent
  *                    once the clock is synced over SNTP (wallclock.c)
  *   <prefix>/history the last 24 h as 5-minute averages (history.c), after
- *                    each completed bucket; read back once after connecting
- *                    so a restart doesn't wipe it
+ *                    each completed bucket; read back once after a restart,
+ *                    before the first one is sent, so it isn't wiped
  *   <prefix>/status  "online" while connected, repeated every minute; the broker publishes the
  *                    last will "offline" if the hub drops off for longer
  *                    than 1.5x the keepalive
@@ -45,7 +45,7 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
 #define TOPIC_STATE   CONFIG_APP_MQTT_TOPIC_PREFIX "/state"
 #define TOPIC_STATUS  CONFIG_APP_MQTT_TOPIC_PREFIX "/status"
 #define TOPIC_HISTORY CONFIG_APP_MQTT_TOPIC_PREFIX "/history"  /* up to 1.3.17: one message */
-#define TOPIC_HIST_ALL CONFIG_APP_MQTT_TOPIC_PREFIX "/history/+" /* 1.3.18+: one per series */
+						      /* 1.3.18+: TOPIC_HISTORY/<key>, one per series */
 /* Reconnect backoff: first retry after 2 s, doubling up to 30 s */
 #define BACKOFF_MIN_MS  2000
 #define BACKOFF_MAX_MS  30000
@@ -58,7 +58,12 @@ LOG_MODULE_REGISTER(mqtt_pub, LOG_LEVEL_INF);
  * after ~25 s instead of 3-5 minutes (9 retransmissions) and we reconnect.
  */
 #define PING_TIMEOUT_MS 15000
-#define CONNACK_WAIT_MS 5000
+/* Some servers behind the public broker's name take 6 s and more for the
+ * CONNACK at times (measured 2026-12-24, TCP and TLS stay fast): wait longer,
+ * and after a failure go on with the next address of the name.
+ */
+#define CONNACK_WAIT_MS 20000
+#define BROKER_ADDRS    CONFIG_DNS_RESOLVER_AI_MAX_ENTRIES
 /* "online" again every minute: after a quick replug the broker can fire the
  * old connection's last will ("offline") after our new "online"
  */
@@ -69,8 +74,8 @@ struct hub_json {
 	double cpu_load_pct;
 	double ram_pct;
 	uint32_t uptime_s;
-	int32_t rssi;
 	const char *reset;
+	int32_t rssi;           /* last: left out while unknown */
 };
 
 struct env_json {
@@ -87,8 +92,8 @@ static const struct json_obj_descr hub_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct hub_json, cpu_load_pct, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, ram_pct, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, uptime_s, JSON_TOK_UINT),
-	JSON_OBJ_DESCR_PRIM(struct hub_json, rssi, JSON_TOK_NUMBER),
 	JSON_OBJ_DESCR_PRIM(struct hub_json, reset, JSON_TOK_STRING),
+	JSON_OBJ_DESCR_PRIM(struct hub_json, rssi, JSON_TOK_NUMBER),
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -112,8 +117,24 @@ static uint8_t tx_buf[512];
 static char payload[4 * 1400 + 512];
 #define hist_buf payload
 static bool connected;
-static bool restore_pending;    /* subscribed to our own history, waiting for it */
-static bool unsubscribe_due;
+/* Our own retained history is read back once after a restart. Until that is
+ * finished no history part is published: its empty slots would overwrite the
+ * retained values that were not read yet.
+ *
+ * One part at a time: with a subscription to history/+ the broker may send all
+ * parts (about 13 KB) in one TLS record, more than CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN
+ * takes, and the session is lost.
+ */
+#define RESTORE_WAIT_MS  3000   /* after the SUBACK: no retained part, e.g. an unused soilN */
+#define RESTORE_CORE_MS  10000  /* the same for a series that is always published */
+#define RESTORE_ACK_MS   30000  /* no SUBACK: subscribe again */
+#define RESTORE_POLL_MS  200    /* read quickly while the restore runs */
+static bool restored;           /* done since boot */
+static bool subscribed;         /* to restore_part, in this session */
+static bool sub_acked;
+static bool part_here;          /* restore_part has arrived */
+static int restore_part;        /* a dropped session goes on with the same one */
+static int64_t restore_ms;      /* time of the subscribe, then of the SUBACK */
 static uint32_t online_sent_at;
 static atomic_t last_ok_s;      /* uptime of the last good state publish, 0 = none */
 static int64_t state_sent_ms;   /* k_uptime_get() of the last state publish */
@@ -121,8 +142,9 @@ static bool state_sent;         /* false = publish on the next tick */
 
 static bool legacy_cleared;     /* old single /history message deleted from the broker */
 
+static char history_name[sizeof(TOPIC_HISTORY) + 16];
 static struct mqtt_topic history_topic = {
-	.topic = { .utf8 = (uint8_t *)TOPIC_HIST_ALL, .size = sizeof(TOPIC_HIST_ALL) - 1 },
+	.topic = { .utf8 = (uint8_t *)history_name },
 	.qos = MQTT_QOS_0_AT_MOST_ONCE,
 };
 static struct mqtt_subscription_list history_sub = { .list = &history_topic, .list_count = 1 };
@@ -146,6 +168,37 @@ static void dropped(int why, int rc)
 	atomic_set(&drop_rc, rc);
 	atomic_set(&sess_age_s, k_uptime_seconds() - atomic_get(&sess_start_s));
 	connected = false;
+}
+
+static struct mqtt_conn_diag cdiag;  /* written by the MQTT thread only */
+static atomic_t loop_s, reached_s;
+
+void mqtt_pub_conn_diag(struct mqtt_conn_diag *d)
+{
+	*d = cdiag;
+}
+
+uint32_t mqtt_pub_alive_at(void)
+{
+	return atomic_get(&loop_s);
+}
+
+uint32_t mqtt_pub_reached_at(void)
+{
+	return atomic_get(&reached_s);
+}
+
+bool mqtt_pub_connected(void)
+{
+	return connected;
+}
+
+static int failed(enum mqtt_stage stage, int rc)
+{
+	cdiag.fails++;
+	cdiag.fail_stage = stage;
+	cdiag.fail_rc = rc;
+	return rc;
 }
 
 void mqtt_pub_diag(uint32_t *v)
@@ -201,17 +254,21 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 	case MQTT_EVT_DISCONNECT:
 		connected = false;
 		break;
+	case MQTT_EVT_SUBACK:
+		sub_acked = true;
+		restore_ms = k_uptime_get();
+		break;
 	case MQTT_EVT_PUBLISH: {
-		/* Only <prefix>/history/+ is subscribed: our own retained parts,
-		 * read once after connecting to refill the charts after a restart.
-		 * They arrive as one burst; we unsubscribe on the next publish tick.
-		 */
+		/* Only our own retained history parts are subscribed, one by one */
+		const struct mqtt_utf8 *t = &evt->param.publish.message.topic.topic;
 		size_t len = evt->param.publish.message.payload.len;
 
 		if (len < sizeof(hist_buf) &&
 		    mqtt_readall_publish_payload(c, (uint8_t *)hist_buf, len) == 0) {
-			if (restore_pending) {
+			if (!restored) {
 				history_restore(hist_buf, len);
+				part_here = part_here || (t->size == strlen(history_name) &&
+							  memcmp(t->utf8, history_name, t->size) == 0);
 			}
 		} else {
 			/* Too big for us: read and drop it so the stream stays in sync */
@@ -224,7 +281,6 @@ static void evt_handler(struct mqtt_client *c, const struct mqtt_evt *evt)
 				len -= n;
 			}
 		}
-		unsubscribe_due = true;
 		break;
 	}
 	default:
@@ -245,6 +301,53 @@ static int publish(const char *topic, const char *data, size_t len)
 	return mqtt_publish(&client, &p);
 }
 
+static void restore_subscribe(void)
+{
+	history_topic.topic.size = snprintf(history_name, sizeof(history_name), "%s/%s", TOPIC_HISTORY,
+					    history_part_key(restore_part));
+	history_sub.message_id = sys_rand16_get();
+	restore_ms = k_uptime_get();
+	part_here = false;
+	sub_acked = false;
+	subscribed = mqtt_subscribe(&client, &history_sub) == 0;
+}
+
+/* Every loop turn while connected: goes on to the next part when this one is
+ * here or doesn't exist (normal for a new or unused series).
+ */
+static void restore_step(void)
+{
+	bool core = history_core_mask() & BIT(restore_part);
+	int64_t waited = k_uptime_get() - restore_ms;
+
+	if (restored) {
+		return;
+	}
+	if (!subscribed || (!sub_acked && !part_here)) {
+		if (waited >= RESTORE_ACK_MS) {
+			restore_subscribe();
+		}
+		return;
+	}
+	if (!part_here && waited < (core ? RESTORE_CORE_MS : RESTORE_WAIT_MS)) {
+		return;
+	}
+	history_sub.message_id = sys_rand16_get();
+	(void)mqtt_unsubscribe(&client, &history_sub);
+	if (++restore_part < history_parts()) {
+		restore_subscribe();
+	} else {
+		restored = true;
+		LOG_INF("History restore finished");
+	}
+}
+
+/* The addresses of the broker's name, used one after the other: a new DNS query
+ * only when all of them failed, or after a session.
+ */
+static struct sockaddr_in addrs[BROKER_ADDRS];
+static int naddrs, next_addr;
+
 static int resolve_broker(void)
 {
 	struct zsock_addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
@@ -257,9 +360,15 @@ static int resolve_broker(void)
 	if (ret) {
 		return -EHOSTUNREACH;
 	}
-	memcpy(&broker, res->ai_addr, res->ai_addrlen);
+	naddrs = 0;
+	next_addr = 0;
+	for (struct zsock_addrinfo *ai = res; ai != NULL && naddrs < BROKER_ADDRS; ai = ai->ai_next) {
+		if (ai->ai_family == AF_INET) {
+			memcpy(&addrs[naddrs++], ai->ai_addr, sizeof(addrs[0]));
+		}
+	}
 	zsock_freeaddrinfo(res);
-	return 0;
+	return naddrs > 0 ? 0 : -EHOSTUNREACH;
 }
 
 #if defined(CONFIG_APP_MQTT_TLS)
@@ -291,13 +400,18 @@ static int tls_setup(void)
 static int broker_connect(void)
 {
 	static char client_id[24];
+	int64_t t0;
 	int ret;
 
-	ret = resolve_broker();
-	if (ret) {
-		LOG_WRN("Cannot resolve %s", CONFIG_APP_MQTT_BROKER);
-		return ret;
+	if (next_addr >= naddrs) {
+		ret = resolve_broker();
+		if (ret) {
+			LOG_WRN("Cannot resolve %s", CONFIG_APP_MQTT_BROKER);
+			return failed(MQTT_STAGE_DNS, ret);
+		}
 	}
+	memcpy(&broker, &addrs[next_addr++], sizeof(addrs[0]));
+	cdiag.addrs = naddrs;
 
 	mqtt_client_init(&client);
 	snprintf(client_id, sizeof(client_id), "home-hub-%08x", sys_rand32_get());
@@ -341,7 +455,7 @@ if (sizeof(CONFIG_APP_MQTT_USER) > 1) {
 	ret = mqtt_connect(&client);
 	if (ret) {
 		LOG_WRN("mqtt_connect failed (%d)", ret);
-		return ret;
+		return failed(MQTT_STAGE_CONNECT, ret);
 	}
 
 #if defined(CONFIG_APP_MQTT_TLS)
@@ -350,20 +464,30 @@ if (sizeof(CONFIG_APP_MQTT_USER) > 1) {
 	fds[0].fd = client.transport.tcp.sock;
 #endif
 	fds[0].events = ZSOCK_POLLIN;
-	if (zsock_poll(fds, 1, CONNACK_WAIT_MS) > 0) {
-		mqtt_input(&client);
+	atomic_set(&reached_s, k_uptime_seconds());
+	t0 = k_uptime_get();
+	ret = 0;
+	while (!connected && ret == 0 && wifi_is_online() && k_uptime_get() - t0 < CONNACK_WAIT_MS) {
+		if (zsock_poll(fds, 1, 1000) > 0) {
+			ret = mqtt_input(&client);
+			ret = ret == -EAGAIN ? 0 : ret ?: connected ? 0 : -ECONNREFUSED;
+		}
 	}
+	cdiag.connack_ms = (uint32_t)(k_uptime_get() - t0);
 	if (!connected) {
 		mqtt_abort(&client);
-		return -ECONNREFUSED;
+		return failed(MQTT_STAGE_CONNACK, ret ?: -ETIMEDOUT);
 	}
+	cdiag.connects++;
+	cdiag.connack_max_ms = MAX(cdiag.connack_max_ms, cdiag.connack_ms);
+	next_addr = naddrs; /* resolve again for the next session */
 
 	LOG_INF("Connected to %s, publishing to %s", CONFIG_APP_MQTT_BROKER, TOPIC_STATE);
 	ret = publish(TOPIC_STATUS, "online", 6);
 	online_sent_at = k_uptime_seconds();
-	if (ret == 0) {
-		history_sub.message_id = sys_rand16_get();
-		restore_pending = mqtt_subscribe(&client, &history_sub) == 0;
+	subscribed = false;
+	if (ret == 0 && !restored) {
+		restore_subscribe();
 	}
 	return ret;
 }
@@ -411,8 +535,8 @@ static int publish_state(void)
 		.co2_ppm = r.co2_state == 0 ? (int32_t)r.co2_ppm : 0,
 	};
 
-	ret = json_obj_encode_buf(hub_descr, ARRAY_SIZE(hub_descr), &hub, hub_buf,
-				  sizeof(hub_buf));
+	ret = json_obj_encode_buf(hub_descr, ARRAY_SIZE(hub_descr) - (hub.rssi < 0 ? 0 : 1), &hub,
+				  hub_buf, sizeof(hub_buf));
 	ret = ret ?: json_obj_encode_buf(env_descr, ARRAY_SIZE(env_descr), &env, env_buf,
 					 sizeof(env_buf));
 	if (ret) {
@@ -479,6 +603,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 	while (true) {
 		int ret;
 
+		atomic_set(&loop_s, k_uptime_seconds());
 		if (!connected) {
 			if (!wifi_is_online()) {
 				atomic_set(&last_err, -ENETDOWN);
@@ -487,6 +612,10 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 			}
 			ret = broker_connect();
 			atomic_set(&last_err, ret);
+			if (ret != 0 && next_addr < naddrs) {
+				k_sleep(K_MSEC(BACKOFF_MIN_MS)); /* the next address */
+				continue;
+			}
 			if (ret != 0) {
 				LOG_WRN("MQTT connect failed (%d), retry in %d s", ret, backoff_ms / 1000);
 				k_sleep(K_MSEC(backoff_ms));
@@ -502,6 +631,9 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 
 			if (client.unacked_ping > 0) {
 				left = MIN(left, 1000);   /* watch the PINGRESP deadline */
+			}
+			if (!restored) {
+				left = MIN(left, RESTORE_POLL_MS);
 			}
 			ret = k_sem_take(&publish_sem, K_MSEC(left));
 			if (ret == 0 && state_due()) {
@@ -522,7 +654,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 					    ret == -ECONNABORTED || ret == -EIO || ret == -ETIMEDOUT) {
 						dropped(5, ret);
 					}
-				} else if (history_due()) {
+				} else if (restored && history_due()) {
 					/* A 5-minute bucket is complete: one message per series */
 					char topic[sizeof(TOPIC_HISTORY) + 16];
 
@@ -544,25 +676,24 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 						history_sent();
 					}
 				}
-				if (unsubscribe_due) {
-					unsubscribe_due = false;
-					restore_pending = false;
-					history_sub.message_id = sys_rand16_get();
-					(void)mqtt_unsubscribe(&client, &history_sub);
-				}
 			}
 		}
 
 		/* Handle PINGRESP/DISCONNECT, send PINGREQ when due */
 		/* Drain everything the broker sent. One packet per loop turn took one
-		 * sleep each: the 12 retained history parts after a connect (and the
+		 * sleep each: up to 12 retained history parts after a connect (and the
 		 * PINGRESP queued behind them) sat unread for minutes, and the broker
 		 * dropped the slow consumer. */
 		for (int n = 0; n < 32 && connected && zsock_poll(fds, 1, 0) > 0; n++) {
 			int irc;
 
 			if (fds[0].revents & (ZSOCK_POLLERR | ZSOCK_POLLHUP | ZSOCK_POLLNVAL)) {
-				dropped(1, fds[0].revents);
+				int err = 0;
+				socklen_t len = sizeof(err);
+
+				/* the errno behind it, else the poll events */
+				(void)zsock_getsockopt(fds[0].fd, SOL_SOCKET, SO_ERROR, &err, &len);
+				dropped(1, err ? err : fds[0].revents);
 				break;
 			}
 			irc = mqtt_input(&client);
@@ -575,6 +706,7 @@ static void mqtt_thread(void *p1, void *p2, void *p3)
 			}
 		}
 		if (connected) {
+			restore_step();
 			ret = mqtt_live(&client);
 			if (ret == 0) {
 				atomic_inc(&pings);

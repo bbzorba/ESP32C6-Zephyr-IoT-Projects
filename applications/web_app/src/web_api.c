@@ -77,6 +77,16 @@ struct wifi_json {
 	uint32_t channel;
 	char ip[NET_IPV4_ADDR_LEN];
 	char mac[18];
+	uint32_t drops;         /* wifi_diag_get() */
+	uint32_t drop_at;
+	uint32_t drop_reason;
+	uint32_t fails;
+	uint32_t fail_reason;
+	uint32_t restarts;
+	uint32_t prev_reason;   /* outage before a wifi-* reboot */
+	uint32_t prev_fails;
+	uint32_t prev_fail_reason;
+	const char *prev_link;  /* Wi-Fi/DHCP state at that reboot */
 };
 
 struct lr_json {
@@ -129,6 +139,13 @@ struct status_json {
 	uint32_t mqtt_pongs;
 	uint32_t mqtt_age;
 	uint32_t mqtt_rx;
+	uint32_t mqtt_connects;
+	uint32_t mqtt_fails;
+	int32_t mqtt_fail_stage;
+	int32_t mqtt_fail_rc;
+	uint32_t mqtt_connack_ms;
+	uint32_t mqtt_connack_max_ms;
+	uint32_t mqtt_addrs;
 };
 
 static const struct json_obj_descr env_descr[] = {
@@ -157,6 +174,16 @@ static const struct json_obj_descr wifi_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct wifi_json, channel, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct wifi_json, ip, JSON_TOK_STRING_BUF),
 	JSON_OBJ_DESCR_PRIM(struct wifi_json, mac, JSON_TOK_STRING_BUF),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, drops, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, drop_at, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, drop_reason, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, fails, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, fail_reason, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, restarts, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, prev_reason, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, prev_fails, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, prev_fail_reason, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct wifi_json, prev_link, JSON_TOK_STRING),
 };
 
 static const struct json_obj_descr lr_descr[] = {
@@ -208,6 +235,13 @@ static const struct json_obj_descr status_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_pongs, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_age, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_rx, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_connects, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_fails, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_fail_stage, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_fail_rc, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_connack_ms, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_connack_max_ms, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct status_json, mqtt_addrs, JSON_TOK_UINT),
 };
 
 /* --- /api/devices --- */
@@ -239,7 +273,7 @@ static const struct json_obj_descr devices_descr[] = {
  */
 static struct status_json status;
 static struct devices_json devices;
-static char status_buf[1536];
+static char status_buf[1792];
 static char devices_buf[CONFIG_APP_MAX_DEVICES * 160 + 64];
 
 static void fill_status(void)
@@ -262,6 +296,17 @@ static void fill_status(void)
 		status.mqtt_pongs = d[1];
 		status.mqtt_age = d[2];
 		status.mqtt_rx = d[3];
+
+		struct mqtt_conn_diag c;
+
+		mqtt_pub_conn_diag(&c);
+		status.mqtt_connects = c.connects;
+		status.mqtt_fails = c.fails;
+		status.mqtt_fail_stage = c.fail_stage;
+		status.mqtt_fail_rc = c.fail_rc;
+		status.mqtt_connack_ms = c.connack_ms;
+		status.mqtt_connack_max_ms = c.connack_max_ms;
+		status.mqtt_addrs = c.addrs;
 	}
 	strncpy(status.fw, ota_version(), sizeof(status.fw) - 1);
 	status.fw_confirmed = ota_confirmed();
@@ -324,6 +369,20 @@ static void fill_status(void)
 	}
 
 	status.wifi.online = wifi_is_online();
+	{
+		struct wifi_drop now, before;
+
+		wifi_diag_get(&now, &before, &status.wifi.drops);
+		status.wifi.drop_at = now.at;
+		status.wifi.drop_reason = now.reason;
+		status.wifi.fails = now.fails;
+		status.wifi.fail_reason = now.fail_reason;
+		status.wifi.restarts = now.restarts;
+		status.wifi.prev_reason = before.reason;
+		status.wifi.prev_fails = before.fails;
+		status.wifi.prev_fail_reason = before.fail_reason;
+		status.wifi.prev_link = wifi_prev_link();
+	}
 	if (iface != NULL) {
 		struct net_linkaddr *ll = net_if_get_link_addr(iface);
 		struct in_addr *ip = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
@@ -350,7 +409,7 @@ static void fill_status(void)
 		.last_end = scan.last_end,
 		.next_at = sampler_next_scan_at(),
 		.duration_ms = scan.duration_ms,
-		.interval_min = CONFIG_APP_SCAN_INTERVAL_MIN,
+		.interval_min = sampler_scan_interval_min(),
 	};
 }
 
@@ -519,6 +578,7 @@ static int devices_handler(struct http_client_ctx *client, enum http_data_status
 			deny(rsp);
 			return 0;
 		}
+		sampler_page_seen();
 		devices.now = k_uptime_seconds();
 		devices.devices_len = lan_scan_snapshot(devices.devices,
 							ARRAY_SIZE(devices.devices), NULL);

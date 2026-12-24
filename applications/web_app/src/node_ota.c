@@ -382,8 +382,8 @@ int node_ota_begin(uint32_t size, const uint8_t *sha, size_t sha_len)
 	}
 	k_mutex_lock(&lock, K_FOREVER);
 	if (s.state == N_REBOOT) {
-		err = -EBUSY;
-		goto out;
+		k_mutex_unlock(&lock);
+		return -EBUSY;  /* check_back() still needs the passkey link */
 	}
 	err = lr_ble_auth_enable(true, 45);
 	if (err == -ETIMEDOUT) {
@@ -411,7 +411,6 @@ int node_ota_begin(uint32_t size, const uint8_t *sha, size_t sha_len)
 		err = img_state_read(&r);
 	}
 	if (err) {
-		(void)lr_ble_auth_enable(false, 0);
 		goto out;
 	}
 	if (!r.slot[0].present || !r.slot[0].confirmed) {
@@ -437,6 +436,10 @@ int node_ota_begin(uint32_t size, const uint8_t *sha, size_t sha_len)
 	err = 0;
 out:
 	if (err && s.state != N_UPLOAD) {
+		/* Refused or failed: back to the normal sensor link. An upload
+		 * that is still open keeps the fast link until it ends (fail()).
+		 */
+		(void)lr_ble_set_fast(false);
 		(void)lr_ble_auth_enable(false, 0);
 	}
 	k_mutex_unlock(&lock);

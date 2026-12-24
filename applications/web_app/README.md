@@ -101,8 +101,8 @@ resets the board.
 | SDA | GPIO6 |
 | SCL | GPIO7 |
 
-The SCD40 shares the bus at 0x62 and measures every 5 s (periodic mode); the
-first CO₂ value comes about 5 s after power-up. Accuracy ±(50 ppm + 5 %).
+The SCD40 shares the bus at 0x62 and measures every 30 s (low-power periodic
+mode, less self-heating); the first CO₂ value comes about 30 s after power-up. Accuracy ±(50 ppm + 5 %).
 
 - **Pressure compensation:** each reading uses the BME688's pressure, or
   `CONFIG_APP_SCD40_PRESSURE_HPA` (963 hPa, Munich) without a BME688.
@@ -134,8 +134,9 @@ BME680's gas registers and formula, which are wrong for the BME688.
 
 ## 6. Interfaces
 
-**Status LED** (onboard WS2812): blue = connecting, green = online,
-purple = LAN scan running.
+**Status LED** (onboard WS2812): off to save power. With `CONFIG_APP_STATUS_LED=y`:
+blue = connecting, green = online, purple = LAN scan running. The red power LED
+is wired to 3V3 and can't be switched by firmware.
 
 **HTTP (port 80)**
 
@@ -157,6 +158,8 @@ purple = LAN scan running.
 `living_room.lux` is -1 (N/A) when the node has no / a failed light sensor (nRF sends 0xFFFFFFFF milli-lux; 1.3.14+), and 0 while the node is offline; the same in the MQTT state. N/A samples are left out of the 5-min lux history averages.
 
 
+`wifi.drops` counts lost Wi-Fi links since boot; `drop_at` (uptime) and `drop_reason` (802.11 / `wifi_err_reason_t` code) belong to the last one, `fails` / `fail_reason` to the attempts to join again, `restarts` to the driver restarts in that outage. After a `wifi-offline` / `wifi-stuck` reboot `prev_reason`, `prev_fails`, `prev_fail_reason` and `prev_link` (Wi-Fi/DHCP state) describe the outage before it. `mqtt_why_rc` is the errno of the last dropped MQTT session. `mqtt_connects` / `mqtt_fails` count the connection attempts, `mqtt_fail_stage` is where the last one failed (1 DNS, 2 TCP/TLS, 3 CONNACK) with `mqtt_fail_rc`, `mqtt_connack_ms` / `mqtt_connack_max_ms` how long the broker took to answer, `mqtt_addrs` how many addresses its name has.
+
 **Client node report** (POST `/api/node` every 10 s, raw UTF-8):
 
 ```json
@@ -173,11 +176,11 @@ no change on the hub or the website. Example client:
 | Topic | Content |
 |---|---|
 | `bbzorba/home-hub/v1/state` | hub, BME688, SCD40 CO₂ (`env.co2_ok`, `env.co2_ppm`), all nodes (JSON), every 60 s (`CONFIG_APP_MQTT_STATE_INTERVAL_S`) |
-| `bbzorba/home-hub/v1/history/<key>` | last 24 h as 5-minute values, **one retained message per series** (1.3.18+; before: one `history` message, now deleted): `{"step":300,"end":<unix s>,"<key>":[...]}` for `temp_c` `humidity` `pressure_hpa` `co2_ppm` `lux` `soil1`..`soil6` (sent once the sensor had a reading in the 24 h), and `m7` / `health` strings with one character per 5 min (`1` OK, `0` not OK at least once, `-` no data; Drone/Rover node). Published after each 5 min; read back after a restart. Kept in LP RAM; each part ≤ 1.8 KB, so the MQTT buffer is 6 KB |
+| `bbzorba/home-hub/v1/history/<key>` | last 24 h as 5-minute values, **one retained message per series** (1.3.18+; before: one `history` message, now deleted): `{"step":300,"end":<unix s>,"<key>":[...]}` for `temp_c` `humidity` `pressure_hpa` `co2_ppm` `lux` `soil1`..`soil6` (sent once the sensor had a reading in the 24 h), and `m7` / `health` strings with one character per 5 min (`1` OK, `0` not OK at least once, `-` no data; Drone/Rover node). Published after each 5 min. Kept in LP RAM and, slot by slot, in flash (`hist_flash.c`), so readings taken while offline survive a reboot and are sent after the next connect; after a restart flash and the retained parts are merged before anything is published. After a power cut without network there is no clock, those readings have no time and are lost; each part ≤ 1.8 KB, so the MQTT buffer is 6 KB |
 | `bbzorba/home-hub/v1/status` | `online` (again every minute); last will `offline` |
 
 `hub.reset` is why the chip last restarted (`power-on`, `brownout`,
-`software` = Wi-Fi watchdog, OTA or a crash, `panic`, `watchdog`, `reset pin`); the
+`software` = OTA or a crash, `wifi-offline` / `wifi-stuck` / `mqtt-stuck` / `net-stuck` = recovery reboot, `panic`, `watchdog`, `reset pin`); the
 same value is in `/api/status` as `reset`.
 
 `state` starts with `"ts"`: when the readings were taken, in Unix seconds
@@ -207,6 +210,7 @@ each accepted command extends it by 5 min (`src/ota.c`).
 | `src/mqtt_pub.c` | MQTT publisher |
 | `src/wallclock.c` | Unix time over SNTP for the MQTT `ts` field |
 | `src/history.c` | 24 h of 5-minute averages for the MQTT `history` topic |
+| `src/hist_flash.c` | ring of finished 5-minute slots in flash; host test: `gcc -Wall -Wextra -Isrc tests/hist_flash_test.c src/hist_flash.c -o /tmp/hf_test && /tmp/hf_test` |
 | `src/ota.c` | confirms the running image |
 | `src/bl_update.c` | installs a staged bootloader |
 | `src/static_web_resources/index.html` | dashboard (gzipped into flash) |

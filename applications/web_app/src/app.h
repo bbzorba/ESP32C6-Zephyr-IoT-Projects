@@ -13,7 +13,7 @@
 
 /* --- main.c: one 10 s sampler tick drives sensors and LAN scans --- */
 #define SAMPLE_PERIOD_S  10
-#define SCAN_EVERY_TICKS (CONFIG_APP_SCAN_INTERVAL_MIN * 60 / SAMPLE_PERIOD_S)
+#define SCAN_TICKS(min)  ((min) * 60 / SAMPLE_PERIOD_S)
 
 enum status_led {
 	STATUS_LED_CONNECTING,  /* blue */
@@ -22,6 +22,9 @@ enum status_led {
 };
 
 void status_led_set(enum status_led state);
+/* The local page asked for the device list / current automatic scan interval */
+void sampler_page_seen(void);
+uint32_t sampler_scan_interval_min(void);
 /* Uptime (s) of the next scheduled LAN scan */
 uint32_t sampler_next_scan_at(void);
 
@@ -30,6 +33,18 @@ int wifi_start(void);
 bool wifi_is_online(void);
 /* Why the hub rebooted itself ("wifi-offline", "wifi-stuck"), NULL if not by wifi.c; read once */
 const char *wifi_take_reboot_note(void);
+struct wifi_drop {
+	uint32_t at;            /* uptime when the link was lost */
+	uint32_t fails;         /* failed attempts to join since then */
+	uint32_t restarts;      /* driver restarts since then */
+	uint8_t reason;         /* 802.11 / driver reason of the loss, 0 = none */
+	uint8_t fail_reason;    /* and of the last failed attempt */
+};
+/* Outages since boot, the last one, and the one before a wifi-* reboot */
+const char *wifi_prev_link(void);
+/* Recovery reboot: stores the history and the clock, "code" becomes the reset cause */
+void hub_reboot(const char *code);
+void wifi_diag_get(struct wifi_drop *now, struct wifi_drop *before, uint32_t *count);
 struct net_if *wifi_iface(void);
 
 /* --- lan_scan.c: ARP sweep of the local /24 + reverse DNS names --- */
@@ -159,16 +174,36 @@ uint32_t mqtt_pub_last_ok(void);
 int mqtt_pub_last_err(void);
 /* Dropped sessions since boot, reason code of the last one (mqtt_pub.c) and its value */
 void mqtt_pub_drops(uint32_t *count, int *why, int *rc);
+/* Connection attempts since boot */
+enum mqtt_stage { MQTT_STAGE_DNS = 1, MQTT_STAGE_CONNECT, MQTT_STAGE_CONNACK };
+struct mqtt_conn_diag {
+	uint32_t connects;
+	uint32_t fails;
+	int fail_stage;         /* enum mqtt_stage of the last failure */
+	int fail_rc;
+	uint32_t connack_ms;    /* wait for the last CONNACK (or until giving up) */
+	uint32_t connack_max_ms;
+	uint32_t addrs;         /* addresses behind the broker's name */
+};
+void mqtt_pub_conn_diag(struct mqtt_conn_diag *d);
+/* Uptimes: last turn of the MQTT thread, last TCP+TLS connection to a broker */
+uint32_t mqtt_pub_alive_at(void);
+uint32_t mqtt_pub_reached_at(void);
+bool mqtt_pub_connected(void);
 void mqtt_pub_diag(uint32_t *v);   /* pings, pongs, last session age s, mqtt_input calls */
 
 /* --- wallclock.c: Unix time from SNTP, for the MQTT "ts" field --- */
 /* Called on each sampler tick; starts an SNTP sync when one is due. */
+void wallclock_init(void);
+void wallclock_keep(void);
 void wallclock_tick(void);
 /* Unix seconds at the given uptime (seconds); 0 until the first sync. */
 uint32_t wallclock_unix(uint32_t uptime_s);
 
 /* --- history.c: 24 h of 5-minute averages for <prefix>/history --- */
 /* Adds one sample (needs the synced clock). Called on each sampler tick. */
+void history_init(void);
+void history_flush(void);
 void history_add(const struct readings *r);
 /* True when a bucket was completed or restored since the last encode. */
 bool history_due(void);
@@ -179,6 +214,7 @@ int history_parts(void);
 const char *history_part_key(int part);
 int history_encode_part(int part, char *buf, size_t len);
 void history_sent(void);
+uint32_t history_core_mask(void);
 /* Merges a retained history message (json[len] must be writable). */
 void history_restore(char *json, size_t len);
 

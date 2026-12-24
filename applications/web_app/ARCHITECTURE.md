@@ -53,7 +53,8 @@ flowchart TB
 | 0x010000 | 64 KB | `sys_partition` | unused |
 | 0x020000 | 1.75 MB | `slot0_partition` | running application (~720 KB used) |
 | 0x1E0000 | 1.75 MB | `slot1_partition` | update staging / previous image |
-| 0x3A0000 | 64 KB | `slot*_lpcore` | unused (LP core) |
+| 0x3A0000 | 32 KB | `slot0_lpcore_partition` | history ring (`hist_flash.c`): 1024 records of 32 B, 3.5 days |
+| 0x3A8000 | 32 KB | `slot1_lpcore_partition` | unused (LP core) |
 | 0x3B0000 | 192 KB | `storage_partition` | unused |
 | 0x3E0000 | 124 KB | `scratch_partition` | unused in swap-using-move |
 | 0x3FF000 | 4 KB | `coredump_partition` | unused |
@@ -144,7 +145,7 @@ priority in our code; the rest are Zephyr defaults (effective values in
 | HTTP server | −1 coop | 4 KB | `zephyr/subsys/net/lib/http/http_server_core.c:32` | TCP :80 | dashboard + JSON API |
 | ESP timer task | 3 | 4 KB | `CONFIG_ESP32_TIMER_TASK_PRIO` | `esp_timer` | Wi-Fi driver timers |
 | Espressif Wi-Fi tasks | ≤ 7 | blob | `CONFIG_ESP32_WIFI_MAX_THREAD_PRIORITY` | radio | 802.11, WPA |
-| `main` (sampler) | 0 | 4 KB | `CONFIG_MAIN_THREAD_PRIORITY` | `k_timer` every 10 s | read sensors, trigger MQTT, start a scan every 60th tick, LED |
+| `main` (sampler) | 0 | 4 KB | `CONFIG_MAIN_THREAD_PRIORITY` | `k_timer` every 10 s | read sensors, trigger MQTT, start a scan when due (see Timing) |
 | mcumgr UDP | 0 | 4 KB | `CONFIG_MCUMGR_TRANSPORT_UDP_THREAD_PRIO` | UDP 1337 | image upload to slot 1, state, reset |
 | `mqtt_tid` | 14 | 3 KB | [src/mqtt_pub.c:282](src/mqtt_pub.c#L282) | `publish_sem`, keepalive | connect, publish, ping |
 | `lan_scan_tid` | 14 | 2 KB | [src/lan_scan.c:276](src/lan_scan.c#L276) | `scan_sem` | ARP sweep (~35 s), PTR lookups |
@@ -190,7 +191,7 @@ sequenceDiagram
     M->>M: history_add(): 5-minute averages
     M->>Q: k_sem_give(publish_sem)
     Q->>Q: build JSON ("ts" = sample time once synced), MQTT PUBLISH (retain)
-    alt every 60th tick (10 min)
+    alt scan due (10 min with the local page open, else 60 min)
         M->>L: k_sem_give(scan_sem)
         L->>L: 16 hosts / 2.1 s batch, then PTR
     end
@@ -199,18 +200,35 @@ sequenceDiagram
 One periodic timer for everything keeps the CPU asleep between ticks;
 client node reports and HTTP requests are event-driven.
 
+### Power saving
+
+| Part | Setting |
+|---|---|
+| Radio | Wi-Fi modem sleep (DTIM); the BLE controller still keeps the PHY on all the time |
+| CPU | 80 MHz (the minimum for Wi-Fi) |
+| SCD40 | low-power periodic mode, one value every 30 s |
+| Status LED | off, I2S clock stopped (`CONFIG_APP_STATUS_LED`) |
+| LAN scan | every `CONFIG_APP_SCAN_IDLE_INTERVAL_MIN` (60 min) while nobody has the local page open |
+
+Off by default: `CONFIG_ESP32_BT_LE_SLEEP_ENABLE` (PHY on 10 % instead of 100 % of
+the time) and `CONFIG_APP_CPU_IDLE_CLOCK_GATE`. The hub lost Wi-Fi once while
+testing them and it isn't proven that they are innocent, see `prj.conf`.
+Not used: light sleep (Zephyr's port doesn't keep Wi-Fi and BLE alive through it).
+
 ## 7. Fault handling
 
 | Fault | Detection | Reaction |
 |---|---|---|
-| Wi-Fi lost | conn_mgr L4 down | reconnect every 30 s |
+| Wi-Fi lost | driver disconnect event (checked 5 s later), conn_mgr L4 down | driver reconnects by itself, request every 30 s; no address 20 s after joining: DHCP again; offline 75 s, then every 90 s: Wi-Fi driver stop/start; 5 min: reboot |
 | Wi-Fi driver stuck "connecting" (after power-on) | connecting, no disconnect event for 60 s | `sys_reboot()`; a software reset always clears it |
 | Still offline | 5 min without a connection | `sys_reboot()` |
 | Bad new firmware | not confirmed before the next reset | MCUboot swaps back (BOOTLOADER.md §2) |
 | Hub off / unplugged | MQTT keepalive missed | broker publishes last will `offline` |
 | Crash (fatal error) | `k_sys_fatal_error_handler` | logs, reboots; `reset` reads `software` |
 | Hang (sampler stops) | hardware watchdog not fed for 60 s | chip reset; `reset` reads `watchdog` |
-| MQTT stuck while Wi-Fi is up | no state published for 15 min | reboot |
+| Broker slow, refusing or not answering | connect fails (CONNACK limit 20 s, TCP and TLS 10 s each) | next address of the broker's name after 2 s; when all failed a new DNS query with 2-30 s backoff. No reboot; 5-minute values wait in flash |
+| MQTT stuck in the hub | thread hangs, or connected without a publish, for 15 min | reboot, `reset` reads `mqtt-stuck` |
+| No server reached (TCP+TLS) with Wi-Fi up | 60 min | reboot, `reset` reads `net-stuck` (an internet outage looks the same) |
 | Replugged within 90 s | old connection's will `offline` arrives after the new `online` | `online` repeated every minute |
 | Client node silent | no report for 90 s (`CONFIG_APP_NODE_OFFLINE_S`) | shown offline |
 | Corrupt or foreign bootloader image | SHA-256 / ECDSA check | rejected, 0x0 untouched |

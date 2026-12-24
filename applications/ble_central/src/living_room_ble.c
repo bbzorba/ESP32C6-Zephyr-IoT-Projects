@@ -37,9 +37,11 @@ LOG_MODULE_REGISTER(lr_ble, LOG_LEVEL_INF);
 #endif
 static volatile bool want_auth;
 /* Normal link: low-power parameters (the node's own request only covers
- * level 2 links). 400-500 ms interval, latency 3, 8 s supervision timeout.
+ * level 2 links). 400-500 ms interval, no latency, 20 s supervision timeout =
+ * 40 chances to keep a weak link. With latency 3 / 8 s (up to 1.4.4, about 4
+ * chances) a -85..-95 dBm link dropped every one to two minutes.
  */
-#define LR_PARAM_LOW  BT_LE_CONN_PARAM(320, 400, 3, 800)
+#define LR_PARAM_LOW  BT_LE_CONN_PARAM(320, 400, 0, 2000)
 /* Firmware update: 60-100 ms, no latency, 10 s supervision timeout. Faster
  * (30 ms / 4 s) did not upload faster (about 1.4 KiB/s either way, limited by
  * the stop-and-wait chunks) but dropped the weak (-90 dBm) link once.
@@ -537,17 +539,37 @@ int lr_ble_link_info(uint16_t *interval, uint16_t *latency, uint16_t *timeout, i
 	return 0;
 }
 
+/* Runs LR_PARAM_DELAY after encryption and again until the link really uses
+ * the low-power parameters: on a weak link the subscriptions can take longer
+ * than the delay, and an update can fail. The link then stayed at the 50 ms
+ * discovery interval with its short 4 s supervision timeout for good.
+ */
 static void param_fn(struct k_work *w)
 {
-	if (conn && st.connected && !fast_mode) {
-		int err = bt_conn_le_param_update(conn, LR_PARAM_LOW);
+	struct bt_conn_info info;
+	int err;
 
+	if (!conn || fast_mode) {
+		/* A new connection starts this again after its encryption. During a
+		 * node update the link stays fast, also over a reconnect, until
+		 * lr_ble_set_fast(false) starts this again.
+		 */
+		return;
+	}
+	if (st.connected) {
+		if (bt_conn_get_info(conn, &info) == 0 && info.type == BT_CONN_TYPE_LE &&
+		    info.le.interval >= LR_PARAM_LOW->interval_min &&
+		    info.le.latency == LR_PARAM_LOW->latency &&
+		    info.le.timeout == LR_PARAM_LOW->timeout) {
+			return;
+		}
+		err = bt_conn_le_param_update(conn, LR_PARAM_LOW);
 		last_param_err = err;
-
 		if (err && err != -EALREADY) {
 			LOG_WRN("low-power conn params failed (%d)", err);
 		}
 	}
+	k_work_reschedule(&param_work, LR_PARAM_DELAY);
 }
 
 /* ---------------------------------------------------------------- SMP */
@@ -719,6 +741,9 @@ int lr_ble_set_fast(bool fast)
 	int err = bt_conn_le_param_update(conn, fast ? LR_PARAM_FAST : LR_PARAM_LOW);
 
 	last_param_err = err;
+	if (!fast) {
+		k_work_reschedule(&param_work, LR_PARAM_DELAY); /* check that it took effect */
+	}
 	return err == -EALREADY ? 0 : err;
 }
 

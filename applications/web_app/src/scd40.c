@@ -1,11 +1,14 @@
 /*
  * SCD40 CO2 sensor on I2C0 (address 0x62), next to the BME688.
  *
- * Zephyr's sensirion,scd40 driver runs the sensor in periodic mode: it
- * measures every 5 s by itself, and sensor_sample_fetch() only reads when a
- * new measurement is ready (otherwise it keeps the last one), so this never
- * waits on the sensor. The first measurement takes about 5 s after power-up;
- * until then CO2 reads 0, reported as "no reading yet".
+ * Zephyr's driver runs the sensor in low-power periodic mode: it measures
+ * every 30 s by itself (datasheet: 3.2 mA average instead of 15 mA with a
+ * measurement every 5 s), still twice per MQTT publish. data_ready() tells
+ * when a new one can be read, so this never waits on the sensor; without a
+ * new one for 3 periods the sensor is initialised again. The first one takes
+ * about 30 s after a (re)start; until then it reports "no reading yet".
+ * The driver only offers the mode for sensirion,scd41, so the overlay uses
+ * that compatible; the commands are the same on the SCD40.
  *
  * Accuracy (datasheet): +-(50 ppm + 5 % of reading) from 400 to 2000 ppm.
  * - Pressure compensation: the reading depends on air pressure (the sensor
@@ -25,9 +28,12 @@
 #include <stdio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/sensor/scd4x.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/crc.h>
 
 #include "app.h"
 
@@ -35,9 +41,21 @@ LOG_MODULE_REGISTER(scd40, LOG_LEVEL_INF);
 
 #define SCD_DEV(node) DEVICE_DT_GET(node),
 static const struct device *const candidates[] = {
-	DT_FOREACH_STATUS_OKAY(sensirion_scd40, SCD_DEV)
+	DT_FOREACH_STATUS_OKAY(sensirion_scd41, SCD_DEV)
 };
 
+#define SCD_I2C(node) I2C_DT_SPEC_GET(node),
+static const struct i2c_dt_spec candidates_i2c[] = {
+	DT_FOREACH_STATUS_OKAY(sensirion_scd41, SCD_I2C)
+};
+
+#define SCD_CMD_DATA_READY 0xe4b8
+#define STALE_MS           95000        /* 3 measurements (30 s) missed */
+#define TEMP_OFFSET_MAX    2000         /* 20.00 C, the driver's limit */
+
+static const struct i2c_dt_spec *sensor_i2c;
+static int64_t new_ms;                  /* last new measurement, or the (re)start */
+static bool have_sample;                /* one since the (re)start */
 static const struct device *sensor;     /* NULL = not found (sampler thread) */
 static bool lost;                       /* answered before, then failed */
 static int pressure_set;                /* hPa last sent to the sensor */
@@ -46,6 +64,44 @@ static uint32_t applied_gen = UINT32_MAX;       /* calib.c generation sent to th
 static atomic_t cal_target;             /* ppm to recalibrate to, 0 = none */
 static char cal_result[48] = "none";
 static K_MUTEX_DEFINE(lock);            /* guards cal_result */
+
+/* The driver's old value must not be reported as a new one after a restart */
+static void restarted(void)
+{
+	have_sample = false;
+	new_ms = k_uptime_get();
+}
+
+/* Off the bus or not measuring: look for it again (with a fresh driver init) */
+static void set_lost(void)
+{
+	sensor = NULL;
+	lost = true;
+	calls = 0;
+}
+
+/* 1 = a new measurement waits, 0 = not yet, < 0 = I2C error. The driver asks
+ * the same in sensor_sample_fetch() but doesn't tell the result.
+ */
+static int data_ready(void)
+{
+	uint8_t cmd[2], rx[3];
+	int ret;
+
+	sys_put_be16(SCD_CMD_DATA_READY, cmd);
+	ret = i2c_write_dt(sensor_i2c, cmd, sizeof(cmd));
+	if (ret == 0) {
+		k_msleep(1);
+		ret = i2c_read_dt(sensor_i2c, rx, sizeof(rx));
+	}
+	if (ret) {
+		return ret;
+	}
+	if (crc8(rx, 2, 0x31, 0xff, false) != rx[2]) {
+		return -EIO;
+	}
+	return (sys_get_be16(rx) & 0x07ff) != 0;
+}
 
 /* Looks for the sensor on every SENSOR_PROBE_TICKS-th call while it is
  * missing. A fresh driver init restarts periodic measurement, which a sensor
@@ -59,6 +115,8 @@ static const struct device *find_sensor(void)
 	for (size_t i = 0; i < ARRAY_SIZE(candidates); i++) {
 		if (sensor_probe(candidates[i], lost)) {
 			sensor = candidates[i];
+			sensor_i2c = &candidates_i2c[i];
+			restarted();
 			lost = false;
 			pressure_set = 0;       /* its settings are lost with power */
 			applied_gen = UINT32_MAX;       /* so are the stored calibration settings */
@@ -100,6 +158,7 @@ static void run_calibration(const struct device *dev, int target)
 				      (enum sensor_attribute)SENSOR_ATTR_SCD4X_AUTOMATIC_CALIB_ENABLE, &on);
 	}
 	pressure_set = 0;       /* send the pressure again */
+	restarted();
 }
 
 /* Ambient pressure for the CO2 compensation: the BME688's, or the default */
@@ -120,48 +179,56 @@ static void update_pressure(const struct device *dev, const struct readings *r)
 /* Sends the stored temperature offset / ASC state (calib.c) to the sensor
  * when they changed or after (re)init. They are never persisted into the
  * sensor's EEPROM (no wear): the hub re-sends them from its own storage.
- * Untouched settings keep the sensor's own defaults.
+ * Untouched settings keep the sensor's own defaults. The driver stops the
+ * measurement for a setting and doesn't start it again if that fails, so the
+ * caller must initialise the sensor again after an error.
  */
-static void apply_calib(const struct device *dev)
+static int apply_calib(const struct device *dev)
 {
 	struct calib c;
 	uint32_t gen;
+	int ret;
 
 	calib_get(&c, &gen);
 	if (gen == applied_gen) {
-		return;
+		return 0;
 	}
-	applied_gen = gen;
-	if (c.scd_t_set) {
+	if (c.scd_t_set && c.scd_t_c100 > TEMP_OFFSET_MAX) {
+		LOG_ERR("SCD40 temperature offset %u out of range, ignored", c.scd_t_c100);
+	} else if (c.scd_t_set) {
 		struct sensor_value v = { .val1 = c.scd_t_c100 / 100,
 					  .val2 = (c.scd_t_c100 % 100) * 10000 };
 
-		if (sensor_attr_set(dev, SENSOR_CHAN_CO2,
-				    (enum sensor_attribute)SENSOR_ATTR_SCD4X_TEMPERATURE_OFFSET, &v)) {
-			LOG_ERR("SCD40 temperature offset not set");
-		} else {
-			LOG_INF("SCD40 temperature offset %u.%02u C", c.scd_t_c100 / 100,
-				c.scd_t_c100 % 100);
+		ret = sensor_attr_set(dev, SENSOR_CHAN_CO2,
+				      (enum sensor_attribute)SENSOR_ATTR_SCD4X_TEMPERATURE_OFFSET, &v);
+		if (ret) {
+			LOG_ERR("SCD40 temperature offset not set (%d)", ret);
+			return ret;
 		}
+		LOG_INF("SCD40 temperature offset %u.%02u C", c.scd_t_c100 / 100, c.scd_t_c100 % 100);
 	}
 	if (c.asc_set) {
 		struct sensor_value v = { .val1 = c.asc_on ? 1 : 0 };
 
-		if (sensor_attr_set(dev, SENSOR_CHAN_CO2,
-				    (enum sensor_attribute)SENSOR_ATTR_SCD4X_AUTOMATIC_CALIB_ENABLE, &v)) {
-			LOG_ERR("SCD40 ASC state not set");
-		} else {
-			LOG_INF("SCD40 ASC %s", c.asc_on ? "on" : "off");
+		ret = sensor_attr_set(dev, SENSOR_CHAN_CO2,
+				      (enum sensor_attribute)SENSOR_ATTR_SCD4X_AUTOMATIC_CALIB_ENABLE, &v);
+		if (ret) {
+			LOG_ERR("SCD40 ASC state not set (%d)", ret);
+			return ret;
 		}
+		LOG_INF("SCD40 ASC %s", c.asc_on ? "on" : "off");
 	}
+	applied_gen = gen;
 	pressure_set = 0;
+	new_ms = k_uptime_get();        /* the measurement was restarted */
+	return 0;
 }
 
 int scd40_read(struct readings *r)
 {
 	const struct device *dev = find_sensor();
 	struct sensor_value co2;
-	int target, ret;
+	int target, ready, ret;
 
 	if (dev == NULL) {
 		return -ENODEV;
@@ -170,23 +237,33 @@ int scd40_read(struct readings *r)
 	target = atomic_set(&cal_target, 0);
 	if (target != 0) {
 		run_calibration(dev, target);
-		return -EAGAIN;         /* measurements restart, next reading in ~5 s */
+		return -EAGAIN;         /* measurements restart, next reading in ~30 s */
 	}
 
-	apply_calib(dev);
-	update_pressure(dev, r);
-
-	ret = sensor_sample_fetch(dev);
+	ret = apply_calib(dev);
 	if (ret) {
-		/* Off the bus: look for it again (with a fresh driver init) */
-		LOG_WRN("SCD40 read failed (%d), looking for it again", ret);
-		sensor = NULL;
-		lost = true;
-		calls = 0;
+		set_lost();
 		return ret;
 	}
+	update_pressure(dev, r);
+
+	ready = data_ready();
+	ret = ready < 0 ? ready : ready ? sensor_sample_fetch(dev) : 0;
+	if (ret) {
+		LOG_WRN("SCD40 read failed (%d), looking for it again", ret);
+		set_lost();
+		return ret;
+	}
+	if (ready) {
+		new_ms = k_uptime_get();
+		have_sample = true;
+	} else if (k_uptime_get() - new_ms > STALE_MS) {
+		LOG_WRN("SCD40 stopped measuring, starting it again");
+		set_lost();
+		return -ETIMEDOUT;
+	}
 	sensor_channel_get(dev, SENSOR_CHAN_CO2, &co2);
-	if (co2.val1 <= 0) {
+	if (!have_sample || co2.val1 <= 0) {
 		return -EAGAIN;         /* first measurement not ready yet */
 	}
 	{

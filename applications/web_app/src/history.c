@@ -19,9 +19,12 @@
  * is not sent when it has no reading in the 24 h. Buckets are aligned to Unix time, so nothing is
  * stored before the clock is synced (wallclock.c).
  *
- * The data lives in RAM. After a restart mqtt_pub.c reads the retained
- * message back once and history_restore() fills the gaps, so a reboot or an
- * update doesn't wipe the charts.
+ * The data lives in RAM. Every finished bucket also goes to flash
+ * (hist_flash.c), so what was measured while offline survives a reboot or a
+ * power cut and is published after the next connect. After a restart the
+ * window is filled from flash first (history_init()); then mqtt_pub.c reads
+ * the retained messages back once and history_restore() fills what is still
+ * empty. A value is never replaced by null.
  *
  * Writer: history_add() on the sampler tick (main). Readers/merger: the MQTT
  * thread. All under one mutex.
@@ -35,7 +38,10 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
+#include <zephyr/storage/flash_map.h>
+
 #include "app.h"
+#include "hist_flash.h"
 
 LOG_MODULE_REGISTER(history, LOG_LEVEL_INF);
 
@@ -109,21 +115,129 @@ static void advance_to(uint32_t b)
 	end_b = MAX(end_b, b);
 }
 
+/* The unused LP core image partition (32 KB, not touched by MCUboot or OTA) */
+static const struct flash_area *fa;
+
+static int fa_read(uint32_t off, void *buf, uint32_t len)
+{
+	return flash_area_read(fa, off, buf, len);
+}
+
+static int fa_write(uint32_t off, const void *buf, uint32_t len)
+{
+	return flash_area_write(fa, off, buf, len);
+}
+
+static int fa_erase(uint32_t off)
+{
+	return flash_area_erase(fa, off, HF_SECTOR);
+}
+
+static const struct hf_ops flash_ops = {
+	.size = FIXED_PARTITION_SIZE(slot0_lpcore_partition),
+	.read = fa_read,
+	.write = fa_write,
+	.erase = fa_erase,
+};
+BUILD_ASSERT(HF_SERIES == NSERIES && HF_STATES == NSTATES);
+BUILD_ASSERT(FIXED_PARTITION_SIZE(slot0_lpcore_partition) / HF_REC_LEN >= SLOTS + HF_SECTOR / HF_REC_LEN);
+
+static void from_flash(const struct hf_rec *rec)
+{
+	if (rec->slot > end_b) {
+		advance_to(rec->slot);
+	}
+	for (int s = 0; s < NSERIES; s++) {
+		if (rec->v[s] != NONE) {
+			*at(s, rec->slot) = rec->v[s];
+		}
+	}
+	for (int s = 0; s < NSTATES; s++) {
+		if (rec->st[s] == '0' || rec->st[s] == '1') {
+			st_slot[s][rec->slot % SLOTS] = rec->st[s];
+		}
+	}
+}
+
+/* Before the network and the sampler start */
+void history_init(void)
+{
+	int n;
+
+	if (flash_area_open(FIXED_PARTITION_ID(slot0_lpcore_partition), &fa) != 0) {
+		fa = NULL;
+		LOG_ERR("No flash for the history");
+		return;
+	}
+	k_mutex_lock(&lock, K_FOREVER);
+	n = hf_init(&flash_ops);
+	hf_load(SLOTS, from_flash);
+	dirty = n > 0;
+	k_mutex_unlock(&lock);
+	LOG_INF("History: %d records in flash", n);
+}
+
+static void to_flash(uint32_t b)
+{
+	struct hf_rec rec = { .slot = b };
+	bool any = false;
+
+	for (int s = 0; s < NSERIES; s++) {
+		rec.v[s] = *at(s, b);
+		any = any || rec.v[s] != NONE;
+	}
+	for (int s = 0; s < NSTATES; s++) {
+		rec.st[s] = st_slot[s][b % SLOTS];
+		any = any || rec.st[s] != '-';
+	}
+	if (fa != NULL && any) {
+		int ret = hf_store(&rec);
+
+		if (ret) {
+			LOG_ERR("History not stored (%d)", ret);
+		}
+	}
+}
+
+/* The bucket may already have values from before a restart (history_flush()):
+ * they stay unless the samples since then cover at least half of it. The first
+ * ones after a restart are few and the sensors have just started.
+ */
 static void finish_bucket(void)
 {
 	advance_to(cur_b);
 	for (int s = 0; s < NSERIES; s++) {
 		double v = count[s] ? sum[s] / count[s] * series[s].scale : 0;
 
-		*at(s, cur_b) = count[s] ? (int16_t)CLAMP(lround(v), INT16_MIN + 1, INT16_MAX) : NONE;
+		if (count[s] && (*at(s, cur_b) == NONE || count[s] >= STEP_S / SAMPLE_PERIOD_S / 2)) {
+			*at(s, cur_b) = (int16_t)CLAMP(lround(v), INT16_MIN + 1, INT16_MAX);
+		}
 		sum[s] = 0;
 		count[s] = 0;
 	}
 	for (int s = 0; s < NSTATES; s++) {
-		st_slot[s][cur_b % SLOTS] = (st_seen[s] & BIT(1)) ? '0' : (st_seen[s] & BIT(0)) ? '1' : '-';
+		char *st = &st_slot[s][cur_b % SLOTS];
+
+		if (st_seen[s] & BIT(1)) {
+			*st = '0';
+		} else if ((st_seen[s] & BIT(0)) && *st != '0') {
+			*st = '1';
+		}
 		st_seen[s] = 0;
 	}
+	to_flash(cur_b);
 	dirty = true;
+}
+
+/* Stores the unfinished bucket, before a reboot */
+void history_flush(void)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+	if (cur_b != 0) {
+		finish_bucket();
+		cur_b = 0;
+	}
+	k_mutex_unlock(&lock);
 }
 
 void history_add(const struct readings *r)
@@ -136,8 +250,32 @@ void history_add(const struct readings *r)
 	}
 
 	k_mutex_lock(&lock, K_FOREVER);
-	if (cur_b != 0 && b != cur_b) {
+	if (b < cur_b && cur_b - b <= 2) {
+		k_mutex_unlock(&lock);
+		return; /* small clock correction: keep the finished average */
+	}
+	if (b < cur_b) {
+		/* the clock was far ahead: what is being averaged has a wrong time */
+		memset(sum, 0, sizeof(sum));
+		memset(count, 0, sizeof(count));
+		memset(st_seen, 0, sizeof(st_seen));
+	} else if (cur_b != 0 && b != cur_b) {
 		finish_bucket();
+	}
+	if (end_b > b) {
+		/* the same for finished buckets: take the window back to now */
+		uint32_t wrong = MIN(end_b - b, SLOTS);
+
+		end_b = MAX(end_b - wrong, b);
+		for (uint32_t i = 1; i <= wrong; i++) {
+			for (int s = 0; s < NSERIES; s++) {
+				*at(s, end_b + i) = NONE;
+			}
+			for (int s = 0; s < NSTATES; s++) {
+				st_slot[s][(end_b + i) % SLOTS] = '-';
+			}
+		}
+		end_b = b;
 	}
 	cur_b = b;
 	if (r->env_state == 0) {
@@ -256,6 +394,12 @@ out:
 	return ret;
 }
 
+/* Parts that are sent on every publish, as a bit mask (soilN only with data) */
+uint32_t history_core_mask(void)
+{
+	return BIT_MASK(NSERIES + NSTATES) & ~(BIT_MASK(NSERIES - SOIL1) << SOIL1);
+}
+
 void history_sent(void)
 {
 	dirty = false;
@@ -271,7 +415,7 @@ static uint32_t json_uint(const char *json, const char *key)
 
 void history_restore(char *json, size_t len)
 {
-	uint32_t step, end, filled = 0;
+	uint32_t step, end, now, filled = 0;
 
 	json[len] = '\0';
 	step = json_uint(json, "\"step\":");
@@ -281,8 +425,18 @@ void history_restore(char *json, size_t len)
 		return;
 	}
 
+	now = wallclock_unix(k_uptime_seconds());
+	if (now != 0 && end > now / STEP_S) {
+		LOG_WRN("Retained history ignored (ends in the future)");
+		return;
+	}
+
 	k_mutex_lock(&lock, K_FOREVER);
-	if (end_b == 0) {
+	/* The parts arrive in any order and an unused series (soilN) keeps its old
+	 * retained part for days: always move on to the newest end, otherwise the
+	 * newer values of the other series fell outside the window and were lost.
+	 */
+	if (end > end_b) {
 		advance_to(end);
 	}
 	for (int s = 0; s < NSERIES; s++) {

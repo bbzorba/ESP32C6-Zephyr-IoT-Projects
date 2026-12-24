@@ -116,9 +116,32 @@ static struct mgmt_callback smp_gate_cb = {
 	.event_id = MGMT_EVT_OP_CMD_RECV,
 };
 
+/* Restart for an update: keep the unfinished 5-minute values and the clock */
+static enum mgmt_cb_return before_reset(uint32_t event, enum mgmt_cb_return prev_status, int32_t *rc,
+					uint16_t *group, bool *abort_more, void *data, size_t data_size)
+{
+	ARG_UNUSED(event);
+	ARG_UNUSED(prev_status);
+	ARG_UNUSED(rc);
+	ARG_UNUSED(group);
+	ARG_UNUSED(abort_more);
+	ARG_UNUSED(data);
+	ARG_UNUSED(data_size);
+
+	history_flush();
+	wallclock_keep();
+	return MGMT_CB_OK;
+}
+
+static struct mgmt_callback reset_cb = {
+	.callback = before_reset,
+	.event_id = MGMT_EVT_OP_OS_MGMT_RESET,
+};
+
 static int smp_gate_init(void)
 {
 	mgmt_callback_register(&smp_gate_cb);
+	mgmt_callback_register(&reset_cb);
 	return 0;
 }
 

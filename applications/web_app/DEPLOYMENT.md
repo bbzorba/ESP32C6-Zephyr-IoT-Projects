@@ -209,3 +209,20 @@ save was left alone (BLE coexistence). The lux sentinel (node `0xFFFFFFFF` -> `l
 Website: the live page keeps the last state in localStorage and paints it at once ("Cached data, updated X ago, connecting…") until the
 broker delivers; mqtt.js is self-hosted; the MQTT connect starts before the page is built.
 Rollback: `.claude-notes/rollback-web_app-1.3.24.signed.bin` (MCUboot also keeps the previous image in slot 1).
+
+## Hub 1.5.4 + plant node 1.5.0 (power saving, connection, offline history; 2026-12-24)
+
+Deployed over the air: the hub by mcumgr, the node 1.4.1 -> 1.5.0 through the hub (3 min 51 s; the BLE link dropped once
+during the upload and it resumed at the same offset). An update *from* node 1.5.0 is not tested yet.
+Test: 2 x 60 min without "offline", BLE loss (polled every 5 s) or MQTT drop, while the public broker was partly slow.
+
+- Reset causes: `wifi-offline` (5 min without Wi-Fi), `wifi-stuck`, `mqtt-stuck` (15 min), `net-stuck` (no broker reached
+  for 60 min, an internet outage looks the same).
+- After a `wifi-*` reboot read `wifi.prev_reason`, `prev_fails`, `prev_fail_reason`, `prev_link` in `/api/status`
+  **before** restarting the hub again; they are only kept for one boot.
+- Broker trouble: `mqtt_connects`, `mqtt_fails`, `mqtt_fail_stage` (1 DNS, 2 TCP/TLS, 3 CONNACK), `mqtt_connack_ms`.
+- `CONFIG_APP_BME_TEMP_OFFSET_CENTI=100` makes up for the board heating the BME688 1.0 C less. Check it again after any
+  change to the board's heat (SCD40 mode, BLE sleep, CPU clock).
+- The first start without stored slots is normal: the flash ring fills from then on. Host test:
+  `gcc -Wall -Wextra -Isrc tests/hist_flash_test.c src/hist_flash.c -o /tmp/hf_test && /tmp/hf_test`.
+- Way back: hub 1.4.4 and node 1.4.1 (`ready-*.signed.bin` in the private notes folder).

@@ -14,6 +14,7 @@
  * DNS lookup plus SNTP_TIMEOUT_MS.
  */
 
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/net/sntp.h>
@@ -61,10 +62,41 @@ static void sync_work_handler(struct k_work *work)
 
 static K_WORK_DEFINE(sync_work, sync_work_handler);
 
+/* The time of the last tick, in LP RAM across a reset (not a power cut): after
+ * the recovery reboot in a long Wi-Fi outage there is no SNTP, but the readings
+ * still need a time for the history. A few seconds off until the next sync.
+ */
+#define KEEP_MAGIC 0x434c4b31u
+#define BOOT_MS    2000         /* reset and MCUboot, before the uptime starts */
+static struct { uint32_t magic, unix_s, inv; } keep __attribute__((section(".rtc_noinit.clock")));
+
+void wallclock_keep(void)
+{
+	uint32_t t = wallclock_unix(k_uptime_seconds());
+
+	if (t != 0) {
+		keep.magic = KEEP_MAGIC;
+		keep.unix_s = t;
+		keep.inv = ~t;
+	}
+}
+
+void wallclock_init(void)
+{
+	if (strcmp(ota_reset_cause(), "power-on") != 0 && keep.magic == KEEP_MAGIC &&
+	    keep.inv == ~keep.unix_s && keep.unix_s >= MIN_VALID_UNIX) {
+		K_SPINLOCK(&lock) {
+			offset_ms = (int64_t)keep.unix_s * 1000 + BOOT_MS;
+		}
+	}
+	keep.magic = 0;
+}
+
 void wallclock_tick(void)
 {
 	uint32_t now = k_uptime_seconds();
 
+	wallclock_keep();
 	if (!wifi_is_online() || now < (uint32_t)atomic_get(&next_sync_at)) {
 		return;
 	}

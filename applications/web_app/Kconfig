@@ -7,8 +7,23 @@ config APP_HTTP_PORT
 	default 80
 
 config APP_SCAN_INTERVAL_MIN
-	int "Automatic LAN scan interval (minutes)"
+	int "Automatic LAN scan interval while the local page is open (minutes)"
 	default 10
+
+config APP_SCAN_IDLE_INTERVAL_MIN
+	int "Automatic LAN scan interval while nobody looks (minutes)"
+	default 60
+	help
+	  A scan keeps the radio busy for ~35 s and its ARP broadcasts wake
+	  every device on the LAN. The result is only shown on the local page,
+	  so it runs less often while the page is closed; opening the page
+	  starts a scan if the last one is older than APP_SCAN_INTERVAL_MIN.
+
+config APP_STATUS_LED
+	bool "Status colours on the onboard RGB LED"
+	help
+	  Off (default) to save power: the LED is switched off once at boot
+	  and its I2S clock is stopped.
 
 config APP_MAX_DEVICES
 	int "Maximum number of LAN devices remembered"
@@ -85,6 +100,12 @@ config APP_SCD40_PRESSURE_HPA
 	  The SCD40 reading depends on air pressure. With a BME688 its
 	  pressure is used; without one, this value (station pressure at the
 	  hub's altitude; about 963 hPa in Munich).
+
+config APP_CPU_IDLE_CLOCK_GATE
+	bool "Stop the CPU clock while idle"
+	help
+	  Clears PCR_CPU_WAIT_MODE_FORCE_ON at boot. Off: not ruled out as a
+	  cause of the Wi-Fi outage of 2026-12-24 (see prj.conf, BLE sleep).
 
 config APP_BME_TEMP_OFFSET_CENTI
 	int "BME688/BME680 temperature offset (hundredths of a degree C)"

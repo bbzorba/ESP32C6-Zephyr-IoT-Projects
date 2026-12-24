@@ -46,13 +46,13 @@ flowchart TD
     T([Sampler tick, every 10 s]) --> W[Feed watchdog]
     W --> S[Read BME688 / SCD40 / die temp, apply stored calibration offsets]
     S --> L[Take latest living-room BLE data<br/>online if data < 90 s old]
-    L --> H[Add to 5-min history bucket]
+    L --> H[Add to 5-min history bucket; a finished bucket also goes to flash]
     H --> M{Wi-Fi + MQTT up?}
     M -- yes --> P[Publish state JSON if 60 s since the last<br/>+ history when a bucket closes]
-    M -- no --> R[Reconnect with backoff 2..30 s; dead session found by failed publish (TCP gives up after ~25 s) or PINGRESP missing 15 s; Wi-Fi reboot if offline 5 min]
+    M -- no --> R[Reconnect with backoff 2..30 s; dead session found by failed publish (TCP gives up after ~25 s) or PINGRESP missing 15 s; next broker address after a failure; Wi-Fi driver restart after 75 s, reboot if Wi-Fi is offline 5 min]
     P --> Q{LAN scan due?}
     R --> Q
-    Q -- every 10 min --> SC[Scan LAN devices]
+    Q -- every 60 min, 10 min while the local page is open --> SC[Scan LAN devices]
     Q -- no --> T
     SC --> T
 
@@ -96,7 +96,7 @@ flowchart TD
     H --> S[Software standby until the next minute,<br/>low power timer wakes the CPU] --> A
 ```
 
-## Intervals and offline rule (fw 1.3.11)
+## Intervals and offline rule (hub 1.5.4, plant node 1.5.0)
 
 | What | Value | Where |
 |---|---|---|
@@ -106,11 +106,23 @@ flowchart TD
 | Living-room node sample + notify (lux, moisture, heartbeat) | 60 s (BLE link stays up; on subscribe: at once) | nRF `CONFIG_APP_SAMPLE_INTERVAL_S` / `_HEARTBEAT_INTERVAL_S` |
 | Node offline (living_room.online, `/api/nodes` online) | after 90 s without data; a BLE link silent 90 s is dropped and re-scanned | `CONFIG_APP_NODE_OFFLINE_S` |
 | Live page: hub offline / living-room stale | after 90 s without a state message | `OFFLINE_S` in my_website `static/live.js` |
-| Reboot if online but no state published | 15 min | `MQTT_STALL_S` (main.c) |
+| BLE link hub - plant node | 400-500 ms interval, latency 0, 20 s supervision timeout; 60-100 ms during a node update | `LR_PARAM_LOW/FAST` (living_room_ble.c), `HUB_CONN_PARAM` (node) |
+| SCD40 | low-power mode, one value every 30 s; none for 95 s = initialised again | `mode` in the overlay, `STALE_MS` (scd40.c) |
+| Hub LAN scan | 60 min, 10 min while the local page is open | `CONFIG_APP_SCAN_IDLE_INTERVAL_MIN` / `_SCAN_INTERVAL_MIN` |
+| Broker connect | TCP and TLS 10 s each, CONNACK 20 s, then the next address of the name | `CONNACK_WAIT_MS` (mqtt_pub.c) |
+| Reboot if the MQTT thread hangs, or is connected without publishing (`mqtt-stuck`) | 15 min | `MQTT_STALL_S` (main.c) |
+| Reboot if no broker is reached at all (`net-stuck`); a slow or refusing broker is no reason to reboot | 60 min | `NET_STALL_S` (main.c) |
 | i.MX `rover/state` / `rover/history` | 60 s / every 5-min slot (both at once after a connect) | `STATE_S` in `/etc/default/home-hub-node` |
 | Live page: i.MX node offline (own topic) | `ts` 150 s old | `currentRover()` in `static/live.js` |
 
-The hub stays awake (mains-powered): HTTP API, BLE central and Wi-Fi stay responsive.
+The hub stays awake (mains-powered): HTTP API, BLE central and Wi-Fi stay responsive. Its status LED is off. BLE
+controller sleep and CPU clock gating are off on purpose until a test over several days (Wi-Fi outage of 2026-12-24,
+cause open).
+
+**Values measured while offline** are not lost: every finished 5-min slot goes to the hub's flash
+(`slot0_lpcore_partition`, 32 KB, 3.5 days) and is published after the next connect. After a restart the hub first
+reads its retained history back, one series at a time, and publishes none before that is finished. Exception: after a
+power cut without network the hub has no clock, so those readings are not stored.
 
 ## Security (summary)
 

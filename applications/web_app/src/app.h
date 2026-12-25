@@ -87,7 +87,7 @@ struct readings {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
-	uint32_t gas_ohm;       /* BME688 gas resistance (more VOCs = lower), up to 5 min old, 0 = none */
+	uint32_t gas_ohm;       /* BME688 gas resistance (more VOCs = lower), up to 1 min old, 0 = none */
 	double raw_temp_c;      /* BME688 before the stored calibration offsets (calib.c) */
 	double raw_humidity;
 	double raw_pressure_hpa;

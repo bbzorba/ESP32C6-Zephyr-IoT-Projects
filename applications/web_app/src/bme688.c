@@ -62,7 +62,7 @@ static const struct i2c_dt_spec buses[] = {
 #define RUN_GAS        0x20
 #define GAS_TEMP_C     320      /* Bosch's usual setting for VOCs */
 #define GAS_HEAT_MS    150
-#define GAS_PERIOD_S   300      /* once per history slot */
+#define GAS_PERIOD_S   55       /* every 6th reading (60 s), so each state message has a new value */
 #define GAS_RETRY_S    3600     /* after a failure */
 #define REG_SOFT_RESET 0xe0
 #define CMD_SOFT_RESET 0xb6

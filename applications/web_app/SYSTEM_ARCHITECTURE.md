@@ -116,6 +116,7 @@ flowchart TD
 | Broker connect | TCP and TLS 10 s each, CONNACK 20 s, then the next address of the name | `CONNACK_WAIT_MS` (mqtt_pub.c) |
 | Reboot if the MQTT thread hangs, or is connected without publishing (`mqtt-stuck`) | 15 min | `MQTT_STALL_S` (main.c) |
 | Reboot if no broker is reached at all (`net-stuck`); a slow or refusing broker is no reason to reboot | 60 min | `NET_STALL_S` (main.c) |
+| Study node: gas sensor (VOC, `gas_kohm`) | every 5 min, 150 ms heater; after a failed try 1 h. No values as of 2026-12-25: the sensor restarts when the heater starts, supply path on the stripboard or the sensor to be checked | `APP_GAS_S`, `APP_GAS_RETRY_S` |
 | Study node: measure / report | 60 s / 300 s or on a clear change; the live page shows it offline after 2 * `period_s` + 60 s = 11 min | `APP_SAMPLE_S`, `CONFIG_APP_PERIOD_S`; `studyStaleS()` in `static/live.js` |
 | i.MX `rover/state` / `rover/history` | 60 s / every 5-min slot (both at once after a connect) | `STATE_S` in `/etc/default/home-hub-node` |
 | Live page: i.MX node offline (own topic) | `ts` 150 s old | `currentRover()` in `static/live.js` |

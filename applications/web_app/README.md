@@ -129,8 +129,18 @@ driver would heat the plate to 320 °C on every reading, which makes
 temperature read high and humidity low). A BME680 (e.g. CJMCU-680) works
 with the same code. `CONFIG_APP_BME_TEMP_OFFSET_CENTI` corrects remaining
 board heat (e.g. `-150` for 1.5 °C); humidity is recomputed for it.
-Gas resistance isn't shown: Zephyr's `bosch,bme680` driver uses the
-BME680's gas registers and formula, which are wrong for the BME688.
+Gas resistance (VOC, since 1.6.0): Zephyr's `bosch,bme680` driver uses the
+BME680's gas registers and formula, which are wrong for the BME688, so
+`bme688.c` measures it itself (`bme688_gas.h`): once per 5 minutes, right
+after a normal reading, 150 ms at 320 °C, heater off otherwise. Temperature
+and humidity change by 0.01 °C / 0.1 %RH at most. `env.gas_kohm` in the MQTT
+state (left out without a value) and `/api/status` (0 = none), history series
+`gas_kohm`. Lower = more vapours; no absolute scale, not a safety alarm.
+`env.gas_err`: 1 I2C, 2 not a BME688, 3 sensor restarted, 4 timeout, 5 heater
+not at its temperature. A failed gas measurement never affects the other values.
+
+Power (calculated, not measured): 12 mA (datasheet) x 3.3 V x 150 ms = 6 mJ per
+measurement, 0.00017 kWh per year; the hub itself needs roughly 3-4 kWh.
 
 ## 6. Interfaces
 

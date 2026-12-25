@@ -3,8 +3,8 @@
  * "storage") and the BME688 auto routine.
  *
  * - BME688: temperature, humidity and pressure offsets, applied in
- *   bme688_apply_calib(). The gas (MOX) value is not read by the hub, so
- *   there is no gas baseline to reset.
+ *   bme688_apply_calib(). The gas value is only compared with its own
+ *   last 24 h (website), so there is no gas baseline to reset.
  * - SCD40: temperature offset (0..20 C) and ASC on/off are kept here and
  *   re-sent by scd40.c after every sensor (re)init; they are never written
  *   to the sensor's EEPROM. Forced recalibration: POST /api/co2/calibrate.

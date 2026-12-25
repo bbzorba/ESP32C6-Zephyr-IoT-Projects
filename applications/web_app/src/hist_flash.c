@@ -1,6 +1,8 @@
 /*
- * One 32-byte record per slot: slot (4), values (22), states (2), sequence
- * number (2), CRC-16 (2), little endian. The records fill the partition as a
+ * One 32-byte record per slot: slot (4), values 0..10 (22), states (2), sequence
+ * number (2), CRC-16 (2), little endian. Since 1.6.0 (mark: bit 7 of the first
+ * state) value 11 lies in the upper bytes of values 9 and 10, which only need
+ * 0..100 or none (0xFF). The records fill the partition as a
  * ring; the first record of a sector erases that sector. At 288 records a day
  * a 32 KB partition (1024 records) erases each sector every 3.5 days, about
  * 100 times a year (flash: 100 000 cycles).
@@ -13,6 +15,8 @@
 
 #include <string.h>
 
+#define NONE   INT16_MIN
+#define V11    0x80            /* mark in the first state */
 #define PER_SECTOR (HF_SECTOR / HF_REC_LEN)
 
 static const struct hf_ops *ops;
@@ -74,10 +78,16 @@ static bool get(uint32_t r, struct hf_rec *rec, uint16_t *s)
 		return false;
 	}
 	rec->slot = get16(b) | (uint32_t)get16(b + 2) << 16;
-	for (int i = 0; i < HF_SERIES; i++) {
+	for (int i = 0; i < 11; i++) {
 		rec->v[i] = (int16_t)get16(b + 4 + 2 * i);
 	}
-	rec->st[0] = (char)b[26];
+	rec->v[11] = NONE;
+	if (b[26] & V11) {
+		rec->v[9] = b[22] == 0xFF ? NONE : b[22];
+		rec->v[10] = b[24] == 0xFF ? NONE : b[24];
+		rec->v[11] = (int16_t)(b[23] | b[25] << 8);
+	}
+	rec->st[0] = (char)(b[26] & ~V11);
 	rec->st[1] = (char)b[27];
 	*s = get16(b + 28);
 	return true;
@@ -139,10 +149,14 @@ int hf_store(const struct hf_rec *rec)
 	}
 	put16(b, (uint16_t)rec->slot);
 	put16(b + 2, (uint16_t)(rec->slot >> 16));
-	for (int i = 0; i < HF_SERIES; i++) {
+	for (int i = 0; i < 9; i++) {
 		put16(b + 4 + 2 * i, (uint16_t)rec->v[i]);
 	}
-	b[26] = (uint8_t)rec->st[0];
+	b[22] = rec->v[9] >= 0 && rec->v[9] < 0xFF ? (uint8_t)rec->v[9] : 0xFF;
+	b[23] = (uint8_t)rec->v[11];
+	b[24] = rec->v[10] >= 0 && rec->v[10] < 0xFF ? (uint8_t)rec->v[10] : 0xFF;
+	b[25] = (uint8_t)((uint16_t)rec->v[11] >> 8);
+	b[26] = (uint8_t)rec->st[0] | V11;
 	b[27] = (uint8_t)rec->st[1];
 	put16(b + 28, seq);
 	put16(b + 30, crc16(b, 30));

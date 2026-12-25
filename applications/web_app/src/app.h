@@ -87,6 +87,7 @@ struct readings {
 	double temp_c;
 	double humidity;
 	double pressure_hpa;
+	uint32_t gas_ohm;       /* BME688 gas resistance (more VOCs = lower), up to 5 min old, 0 = none */
 	double raw_temp_c;      /* BME688 before the stored calibration offsets (calib.c) */
 	double raw_humidity;
 	double raw_pressure_hpa;
@@ -242,7 +243,10 @@ struct bme688_diag {
 	uint32_t err_at;        /* uptime seconds */
 	uint32_t fails;         /* failed reads */
 	uint32_t recoveries;    /* times it read again after failing */
+	int32_t gas_err;        /* last gas measurement, 0 = ok or none yet */
+	uint32_t gas_raw;       /* its registers 0x2C, 0x2D */
 };
+enum { GAS_ERR_BUS = 1, GAS_ERR_VARIANT, GAS_ERR_RESTART, GAS_ERR_TIMEOUT, GAS_ERR_COLD };
 void bme688_diag_get(struct bme688_diag *d);
 /* Temperature, humidity and pressure with the stored calibration offsets */
 void bme688_apply_calib(struct readings *r);

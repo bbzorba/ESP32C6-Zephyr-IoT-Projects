@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define HF_SERIES   11
+#define HF_SERIES   12          /* v[5]..v[10]: soil moisture 0..100 %, v[11]: gas */
 #define HF_STATES   2
 #define HF_REC_LEN  32          /* a multiple of the flash write block */
 #define HF_SECTOR   4096

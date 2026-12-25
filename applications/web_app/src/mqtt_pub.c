@@ -85,6 +85,7 @@ struct env_json {
 	double pressure_hpa;
 	bool co2_ok;
 	int32_t co2_ppm;
+	double gas_kohm;        /* last: left out without a value */
 };
 
 static const struct json_obj_descr hub_descr[] = {
@@ -103,6 +104,7 @@ static const struct json_obj_descr env_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct env_json, pressure_hpa, JSON_TOK_DOUBLE_FP),
 	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ok, JSON_TOK_TRUE),
 	JSON_OBJ_DESCR_PRIM(struct env_json, co2_ppm, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct env_json, gas_kohm, JSON_TOK_DOUBLE_FP),
 };
 
 static struct mqtt_client client;
@@ -533,11 +535,12 @@ static int publish_state(void)
 		.pressure_hpa = r.pressure_hpa,
 		.co2_ok = r.co2_state == 0,
 		.co2_ppm = r.co2_state == 0 ? (int32_t)r.co2_ppm : 0,
+		.gas_kohm = r.gas_ohm / 1000.0,
 	};
 
 	ret = json_obj_encode_buf(hub_descr, ARRAY_SIZE(hub_descr) - (hub.rssi < 0 ? 0 : 1), &hub,
 				  hub_buf, sizeof(hub_buf));
-	ret = ret ?: json_obj_encode_buf(env_descr, ARRAY_SIZE(env_descr), &env, env_buf,
+	ret = ret ?: json_obj_encode_buf(env_descr, ARRAY_SIZE(env_descr) - (env.ok && r.gas_ohm != 0 ? 0 : 1), &env, env_buf,
 					 sizeof(env_buf));
 	if (ret) {
 		return ret;

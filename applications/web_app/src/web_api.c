@@ -68,6 +68,9 @@ struct env_json {
 	uint32_t err_at;
 	uint32_t fails;
 	uint32_t recoveries;
+	int32_t gas_err;
+	uint32_t gas_raw;
+	double gas_kohm;        /* 0 = none */
 };
 
 struct wifi_json {
@@ -165,6 +168,9 @@ static const struct json_obj_descr env_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct env_json, err_at, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct env_json, fails, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct env_json, recoveries, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, gas_err, JSON_TOK_NUMBER),
+	JSON_OBJ_DESCR_PRIM(struct env_json, gas_raw, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct env_json, gas_kohm, JSON_TOK_DOUBLE_FP),
 };
 
 static const struct json_obj_descr wifi_descr[] = {
@@ -348,6 +354,9 @@ static void fill_status(void)
 		status.env.err_at = d.err_at;
 		status.env.fails = d.fails;
 		status.env.recoveries = d.recoveries;
+		status.env.gas_err = d.gas_err;
+		status.env.gas_raw = d.gas_raw;
+		status.env.gas_kohm = r.gas_ohm / 1000.0;
 	}
 
 	status.living_room = (struct lr_json){

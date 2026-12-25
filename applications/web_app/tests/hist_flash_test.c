@@ -33,14 +33,21 @@ static void cb(const struct hf_rec *r)
 		assert(r->slot >= last);
 	}
 	last = r->slot;
-	assert(r->v[0] == (int16_t)r->slot && r->v[10] == INT16_MIN && r->st[1] == '-');
+	assert(r->v[0] == (int16_t)r->slot && r->v[8] == (int16_t)(r->slot + 8) && r->v[9] == (int16_t)(r->slot % 101));
+	assert(r->v[10] == INT16_MIN && r->v[11] == (int16_t)(r->slot + 11) && r->st[0] == '1' && r->st[1] == '-');
+}
+static void cb_old(const struct hf_rec *r)
+{
+	assert(r->slot == 6000000 && r->v[0] == 1 && r->v[4] == 5 && r->v[9] == INT16_MIN && r->v[10] == 42);
+	assert(r->v[11] == INT16_MIN && r->st[0] == '-' && r->st[1] == '1');
+	n = 1000;
 }
 static struct hf_rec mk(uint32_t s)
 {
 	struct hf_rec r = { .slot = s, .st = { '1', '-' } };
 
 	for (int i = 0; i < HF_SERIES; i++) {
-		r.v[i] = i == 10 ? INT16_MIN : (int16_t)(s + i);
+		r.v[i] = i == 10 ? INT16_MIN : i == 9 ? (int16_t)(s % 101) : (int16_t)(s + i);
 	}
 	return r;
 }
@@ -115,6 +122,26 @@ int main(void)
 	n = 0;
 	hf_load(100, cb);
 	assert(last == s);
+	/* a record of 1.5.x (11 plain values): read unchanged, without a gas value */
+	{
+		static const uint8_t old[HF_REC_LEN - 2] = { 0x80, 0x8D, 0x5B, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 0, 0x80, 0, 0x80,
+			0, 0x80, 0, 0x80, 0, 0x80, 42, 0, '-', '1', 7, 0 };
+		uint16_t c = 0xFFFF;
+
+		memset(mem, 0xFF, SIZE);
+		memcpy(mem, old, sizeof(old));
+		for (int i = 0; i < 30; i++) {
+			c = (uint16_t)(c ^ old[i] << 8);
+			for (int k = 0; k < 8; k++) {
+				c = (uint16_t)(c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1);
+			}
+		}
+		mem[30] = (uint8_t)c;
+		mem[31] = (uint8_t)(c >> 8);
+		assert(hf_init(&ops) == 1);
+		hf_load(288, cb_old);
+		assert(n == 1000);
+	}
 	puts("all hist_flash tests passed");
 	return 0;
 }

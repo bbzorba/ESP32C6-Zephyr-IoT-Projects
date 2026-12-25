@@ -4,10 +4,10 @@
  * Zephyr's bosch,bme680 driver reads temperature, humidity and pressure
  * correctly on the BME688 (same chip ID and registers). Its gas resistance
  * is NOT valid on the BME688: the driver uses the BME680's run_gas bit, gas
- * registers (0x2A/0x2B) and formula, while the BME688 needs 0x20, 0x2C/0x2D
- * and a different formula. So gas is not read here.
+ * registers (0x2A/0x2B) and formula. So read_gas() does it here, once per
+ * GAS_PERIOD_S right after a normal reading (bme688_gas.h).
  *
- * Also works for a BME680 (e.g. a CJMCU-680 board): same driver.
+ * Also works for a BME680 (e.g. a CJMCU-680 board): same driver, but no gas.
  *
  * The overlay declares the sensor at both possible addresses (0x76 and
  * 0x77); whichever one answers is used. A missing sensor is looked for again
@@ -30,6 +30,7 @@
 #include <zephyr/logging/log.h>
 
 #include "app.h"
+#include "bme688_gas.h"
 
 LOG_MODULE_REGISTER(bme688, LOG_LEVEL_INF);
 
@@ -44,10 +45,25 @@ static const struct i2c_dt_spec buses[] = {
 
 /* Gas control register. The driver sets run_gas (0x10) at init, so every
  * reading also heats the gas plate to 320 C for ~200 ms: that warms the
- * chip (temperature reads high, humidity low) and slows each read. The gas
- * value isn't used, so the heater is switched off after every (re)init.
+ * chip (temperature reads high, humidity low) and slows each read. So the
+ * heater is switched off after every (re)init and only on in read_gas().
  */
+#define REG_MEAS_STATUS 0x1d
+#define ST_BUSY        0x60     /* gas or any measurement running; bit 7 (new data) stays set from the one before */
+#define REG_GAS_R      0x2c     /* BME688 only */
+#define REG_RES_HEAT_0 0x5a
+#define REG_GAS_WAIT_0 0x64
 #define REG_CTRL_GAS_1 0x71
+#define REG_CTRL_HUM   0x72
+#define REG_CTRL_MEAS  0x74
+#define REG_CAL_GH     0xeb
+#define REG_VARIANT    0xf0
+#define VARIANT_BME688 1
+#define RUN_GAS        0x20
+#define GAS_TEMP_C     320      /* Bosch's usual setting for VOCs */
+#define GAS_HEAT_MS    150
+#define GAS_PERIOD_S   300      /* once per history slot */
+#define GAS_RETRY_S    3600     /* after a failure */
 #define REG_SOFT_RESET 0xe0
 #define CMD_SOFT_RESET 0xb6
 #define SOFT_RESET_MS  10       /* start-up time is 2 ms */
@@ -58,6 +74,9 @@ static bool answered;                   /* read OK since boot */
 static uint32_t calls;
 static struct bme688_diag diag;         /* sampler thread writes, HTTP reads */
 static uint32_t fails_at_ok;            /* diag.fails at the last good read */
+static const struct i2c_dt_spec *bus;   /* of the sensor */
+static uint32_t gas_ohm;                /* last gas value, 0 = none */
+static uint32_t gas_due_s;              /* uptime of the next gas measurement */
 
 void bme688_diag_get(struct bme688_diag *d)
 {
@@ -77,9 +96,9 @@ static void read_failed(int err)
 /* Brings a hung sensor back to its power-on state. Failures are ignored: the
  * address may be the unused one, and the probe that follows decides.
  */
-static void reset_chip(const struct i2c_dt_spec *bus)
+static void reset_chip(const struct i2c_dt_spec *spec)
 {
-	if (i2c_reg_write_byte_dt(bus, REG_SOFT_RESET, CMD_SOFT_RESET) == 0) {
+	if (i2c_reg_write_byte_dt(spec, REG_SOFT_RESET, CMD_SOFT_RESET) == 0) {
 		k_msleep(SOFT_RESET_MS);
 	}
 }
@@ -106,6 +125,7 @@ static const struct device *find_sensor(void)
 		}
 		if (sensor_probe(candidates[i], lost)) {
 			sensor = candidates[i];
+			bus = &buses[i];
 			lost = false;
 			if (i2c_reg_write_byte_dt(&buses[i], REG_CTRL_GAS_1, 0x00) != 0) {
 				LOG_WRN("Could not switch the gas heater off");
@@ -123,6 +143,67 @@ static const struct device *find_sensor(void)
 			SENSOR_PROBE_TICKS * SAMPLE_PERIOD_S);
 	}
 	return NULL;
+}
+
+/* One reading with the gas heater on. 0 or a GAS_* reason (diag.gas_err) */
+static int gas_measure(uint32_t *ohm)
+{
+	uint8_t e[4], z[3], g[2], var = 0, meas = 0, st = ST_BUSY, hum = 0;
+	struct bme688_gas_cal cal;
+
+	if (i2c_reg_read_byte_dt(bus, REG_VARIANT, &var) != 0 || i2c_burst_read_dt(bus, REG_CAL_GH, e, sizeof(e)) != 0 ||
+	    i2c_burst_read_dt(bus, 0x00, z, sizeof(z)) != 0 || i2c_reg_read_byte_dt(bus, REG_CTRL_MEAS, &meas) != 0) {
+		return GAS_ERR_BUS;
+	}
+	if (var != VARIANT_BME688) {
+		return GAS_ERR_VARIANT;
+	}
+	cal = bme688_gas_cal(e, z);
+	if (i2c_reg_write_byte_dt(bus, REG_RES_HEAT_0, bme688_res_heat(&cal, GAS_TEMP_C, 25)) != 0 ||
+	    i2c_reg_write_byte_dt(bus, REG_GAS_WAIT_0, bme688_gas_wait(GAS_HEAT_MS)) != 0 ||
+	    i2c_reg_write_byte_dt(bus, REG_CTRL_GAS_1, RUN_GAS) != 0 ||
+	    i2c_reg_write_byte_dt(bus, REG_CTRL_MEAS, (meas & 0xfc) | 1) != 0) {
+		return GAS_ERR_BUS;
+	}
+	k_msleep(GAS_HEAT_MS);
+	for (int i = 0; i < 30 && (st & ST_BUSY); i++) {
+		k_msleep(10);
+		if (i2c_reg_read_byte_dt(bus, REG_MEAS_STATUS, &st) != 0) {
+			return GAS_ERR_BUS;
+		}
+	}
+	if (i2c_burst_read_dt(bus, REG_GAS_R, g, sizeof(g)) != 0 || i2c_reg_read_byte_dt(bus, REG_CTRL_HUM, &hum) != 0) {
+		return GAS_ERR_BUS;
+	}
+	if (hum == 0) {
+		return GAS_ERR_RESTART; /* power-on value: the supply can't feed the heater */
+	}
+	if (st & ST_BUSY) {
+		return GAS_ERR_TIMEOUT;
+	}
+	diag.gas_raw = g[0] << 8 | g[1];
+	*ohm = bme688_gas_ohm(g);
+	return *ohm != 0 ? 0 : GAS_ERR_COLD;
+}
+
+/* After a normal reading, so the heat can't change its values */
+static void read_gas(void)
+{
+	uint32_t now = k_uptime_seconds();
+
+	if (now < gas_due_s) {
+		return;
+	}
+	gas_ohm = 0;
+	diag.gas_err = gas_measure(&gas_ohm);
+	gas_due_s = now + (diag.gas_err == 0 || diag.gas_err == GAS_ERR_COLD ? GAS_PERIOD_S : GAS_RETRY_S);
+	if (i2c_reg_write_byte_dt(bus, REG_CTRL_GAS_1, 0x00) != 0 || diag.gas_err == GAS_ERR_RESTART ||
+	    diag.gas_err == GAS_ERR_TIMEOUT) {
+		LOG_WRN("BME688 gas measurement failed (%d)", diag.gas_err);
+		sensor = NULL;  /* set it up again on the next tick */
+		lost = true;
+		calls = 0;
+	}
 }
 
 /* Saturation vapour pressure (Magnus, hPa) */
@@ -231,5 +312,7 @@ int bme688_read(struct readings *r)
 		LOG_INF("BME688 reads again after a failure");
 	}
 	answered = true;
+	read_gas();
+	r->gas_ohm = gas_ohm;
 	return 0;
 }

@@ -5,7 +5,7 @@
  * series keeps the MQTT buffer small (1.3.18+):
  *
  *   <prefix>/history/temp_c  {"step":300,"end":<unix s>,"temp_c":[..]}
- *   keys: temp_c humidity pressure_hpa co2_ppm lux soil1..soil6 m7 health
+ *   keys: temp_c humidity pressure_hpa co2_ppm lux soil1..soil6 gas_kohm m7 health
  *
  * plus the Drone/Rover node (i.MX) as one character per bucket, oldest first:
  *
@@ -16,7 +16,7 @@
  *
  * oldest value first, the last one for the bucket starting at "end", null
  * where there is no reading. soilN (living-room soil moisture %, sensor SN)
- * is not sent when it has no reading in the 24 h. Buckets are aligned to Unix time, so nothing is
+ * and gas_kohm (BME688 gas resistance) are not sent without a reading in the 24 h. Buckets are aligned to Unix time, so nothing is
  * stored before the clock is synced (wallclock.c).
  *
  * The data lives in RAM. Every finished bucket also goes to flash
@@ -49,7 +49,7 @@ LOG_MODULE_REGISTER(history, LOG_LEVEL_INF);
 #define SLOTS   (24 * 3600 / STEP_S)    /* 288 */
 #define NONE    INT16_MIN
 
-enum { TEMP, HUM, PRES, CO2, LUX, SOIL1, NSERIES = SOIL1 + 6 };
+enum { TEMP, HUM, PRES, CO2, LUX, SOIL1, GAS = SOIL1 + 6, NSERIES };
 
 static const struct {
 	const char *key;
@@ -67,9 +67,10 @@ static const struct {
 	[SOIL1 + 3] = { "soil4", 1, 0 },
 	[SOIL1 + 4] = { "soil5", 1, 0 },
 	[SOIL1 + 5] = { "soil6", 1, 0 },
+	[GAS]  = { "gas_kohm", 10, 1 },   /* clamped to 3276.7 kOhm */
 };
 
-/* 11 x 288 x 2 B = 6.3 KB in the otherwise unused 16 KB LP RAM: main RAM is
+/* 12 x 288 x 2 B = 6.9 KB in the otherwise unused 16 KB LP RAM: main RAM is
  * full. NOLOAD/no-init: advance_to() fills every slot with NONE on first use. */
 static int16_t slot[NSERIES][SLOTS] __attribute__((section(".rtc_noinit.history")));
 
@@ -285,6 +286,10 @@ void history_add(const struct readings *r)
 		count[TEMP]++;
 		count[HUM]++;
 		count[PRES]++;
+		if (r->gas_ohm != 0) {
+			sum[GAS] += r->gas_ohm / 1000.0;
+			count[GAS]++;
+		}
 	}
 	if (r->m7_state >= 0) {
 		st_seen[ST_M7] |= r->m7_state ? BIT(0) : BIT(1);
@@ -301,7 +306,7 @@ void history_add(const struct readings *r)
 			sum[LUX] += r->lux;
 			count[LUX]++;
 		}
-		for (int i = 0; i < MIN(r->lr_moist_n, NSERIES - SOIL1); i++) {
+		for (int i = 0; i < MIN(r->lr_moist_n, GAS - SOIL1); i++) {
 			if (r->lr_moist[i] <= 100) {
 				sum[SOIL1 + i] += r->lr_moist[i];
 				count[SOIL1 + i]++;
@@ -370,7 +375,7 @@ int history_encode_part(int part, char *buf, size_t len)
 			any = slot[part][i] != NONE;
 		}
 		if (!any) {
-			ret = 0; /* soil sensor without a reading in the 24 h: nothing to send */
+			ret = 0; /* soil or gas sensor without a reading in the 24 h: nothing to send */
 			goto out;
 		}
 		buf[n++] = '[';
@@ -394,7 +399,7 @@ out:
 	return ret;
 }
 
-/* Parts that are sent on every publish, as a bit mask (soilN only with data) */
+/* Parts that are sent on every publish, as a bit mask (soilN and gas only with data) */
 uint32_t history_core_mask(void)
 {
 	return BIT_MASK(NSERIES + NSTATES) & ~(BIT_MASK(NSERIES - SOIL1) << SOIL1);

@@ -51,7 +51,7 @@ flowchart TD
     L --> H[Add to 5-min history bucket; a finished bucket also goes to flash]
     H --> M{Wi-Fi + MQTT up?}
     M -- yes --> P[Publish state JSON if 60 s since the last<br/>+ history when a bucket closes]
-    M -- no --> R[Reconnect with backoff 2..30 s; dead session found by failed publish (TCP gives up after ~25 s) or PINGRESP missing 15 s; next broker address after a failure; Wi-Fi driver restart after 75 s, reboot if Wi-Fi is offline 5 min]
+    M -- no --> R["Reconnect with backoff 2..30 s<br/>dead session: publish fails (TCP gives up after ~25 s) or PINGRESP missing 15 s<br/>next broker address after a failure<br/>Wi-Fi driver restart after 75 s, reboot if Wi-Fi is offline 5 min"]
     P --> Q{LAN scan due?}
     R --> Q
     Q -- every 60 min, 10 min while the local page is open --> SC[Scan LAN devices]
@@ -59,7 +59,7 @@ flowchart TD
     SC --> T
 
     subgraph ASYNC["Async on the hub"]
-        B1[BLE: scan → connect → pair → subscribe] --> B2[Notify: heartbeat / lux / moisture / gas (optional) → cache; gas alarm rising edge → WRN + publish at once]
+        B1[BLE: scan → connect → pair → subscribe] --> B2["Notify: heartbeat / lux / moisture / gas (optional) → cache<br/>gas alarm rising edge → WRN + publish at once"]
         B2 -. link lost .-> B1
         N1[HTTP POST /api/node] --> N2{Token OK?} -- yes --> N3[Store node report]
         N2 -- no --> N4[401 + failed-auth count / lockout]

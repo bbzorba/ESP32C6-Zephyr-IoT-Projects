@@ -52,7 +52,7 @@ int main(void)
 
 		off = d > off ? d : off;
 	}
-	/* the integer version drops the ambient part and rounds down, see the study room node */
+	/* the integer version drops the ambient part and rounds down, see the bathroom node */
 	assert(off <= 5);
 	assert(bme688_gas_wait(63) == 63 && bme688_gas_wait(150) == (37 | 1 << 6) && bme688_gas_wait(100000) == 0xFF);
 	const uint8_t e[4] = { 0x6F, 0xE5, 0xD7, 0x12 }, z[3] = { 0x34, 0, 0x16 };

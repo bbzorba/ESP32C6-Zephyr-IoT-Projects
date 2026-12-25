@@ -151,18 +151,18 @@ FRDM-iMX8MPlus-Yocto `docs/IMX_NODE_PROTOCOL.md` section 5. Build/deploy: FRDM-i
 Check: subscribe to `bbzorba/home-hub/v1/rover/#`; the live page's Drone/Rover tab and the Hub
 topology's i.MX -> broker "MQTT" link turn live.
 
-## Study room node (FPB-RX140 + ESP-01S + BME680) — `Renesas-RX140-Zephyr-LP-Applications` `applications/study_room_node`
+## Bathroom node (FPB-RX140 + ESP-01S + BME680) — `Renesas-RX140-Zephyr-LP-Applications` `applications/bathroom_node`
 
 Standalone node (the bathroom node until 2026-12-24), powered over USB. Once a minute it wakes up, measures, publishes
-**directly to the MQTT broker** over TLS (not via the hub) and sleeps: retained `bbzorba/home-hub/v1/study_room/state` and
-`.../study_room/status` (online / last will offline), `.../study_room/history` (24 h, 5 min averages, also kept in its flash:
+**directly to the MQTT broker** over TLS (not via the hub) and sleeps: retained `bbzorba/home-hub/v1/bathroom/state` and
+`.../bathroom/status` (online / last will offline), `.../bathroom/history` (24 h, 5 min averages, also kept in its flash:
 a power cut loses at most the running 5 min).
-Update over the air (from that repo; details in its `applications/study_room_node/OTA.md`):
-`applications/study_room_node/tools/build.sh`, then `applications/study_room_node/tools/ota.py` (bootloader: `--bootloader`). It waits
+Update over the air (from that repo; details in its `applications/bathroom_node/OTA.md`):
+`applications/bathroom_node/tools/build.sh`, then `applications/bathroom_node/tools/ota.py` (bootloader: `--bootloader`). It waits
 until the node is awake, so it takes 1-2 minutes.
-Check: subscribe to `bbzorba/home-hub/v1/study_room/#`; the live page's Study room tab and the Hub
-topology's study room -> broker "MQTT" link turn live. The hub needs no change.
-Log without a USB-UART adapter: `tools/study_room_log.sh` in that repo (topic `.../study_room/log`).
+Check: subscribe to `bbzorba/home-hub/v1/bathroom/#`; the live page's Bathroom tab and the Hub
+topology's bathroom -> broker "MQTT" link turn live. The hub needs no change.
+Log without a USB-UART adapter: `tools/bathroom_log.sh` in that repo (topic `.../bathroom/log`).
 Jumper J4: open only for a rescue flash over the board's USB, closed for normal use (else no start after a power cut).
 
 ## Website — `bbzorba.github.io`
@@ -186,7 +186,7 @@ Jumper J4: open only for a rescue flash over the board's USB, closed for normal 
 New optional GATT characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` of the living-room node (node firmware 1.4.0).
 The hub works with node 1.3.x (no gas characteristic: logged once at info, gas_mv = -1). MQTT `living_room` and
 `/api/status` `living_room` gain `gas_mv`, `gas_alarm`, `gas_warmup`; a gas alarm publishes at once. Update order:
-hub first (`make ota`), then the node (`make ota-node`). The RX140 node is the study room node (BME680).
+hub first (`make ota`), then the node (`make ota-node`). The RX140 node is the bathroom node (BME680).
 
 ## Hub 1.4.1 (MQTT drop-out fix)
 

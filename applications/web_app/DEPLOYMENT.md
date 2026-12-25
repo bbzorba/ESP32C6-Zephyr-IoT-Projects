@@ -165,6 +165,15 @@ topology's bathroom -> broker "MQTT" link turn live. The hub needs no change.
 Log without a USB-UART adapter: `tools/bathroom_log.sh` in that repo (topic `.../bathroom/log`).
 Jumper J4: open only for a rescue flash over the board's USB, closed for normal use (else no start after a power cut).
 
+## Study room node (BeagleBone Black) — folder `BeagleBone_Black/BeagleBoneBlack-Yocto`
+
+Own Yocto Linux, address `bbb.fritz.box`. As user `bbzorba`, from that folder: raise `DISTRO_VERSION` in
+`meta-bbb-hardened/conf/distro/bbb-hardened.conf`, `make build`, `make emu` (all ways back, in the emulator), `make flash`
+(signed update over Ethernet, about 90 s until it is back; a system that does not start or has no network goes back by itself).
+`make status`, `make ssh`. Keys in `keys/` (git-ignored), copy in `/root/.secrets/bbb-node/`. First installation without a card
+reader: README there. The old Debian on the internal memory is complete except for its first-stage loader
+(`F:\dev\workspace_backups\bbb-debian-emmc-20261225.img.zst`, sector 256 also as its own file).
+
 ## Website — `bbzorba.github.io`
 
 `python build.py` builds locally. Push to `main` deploys via GitHub Actions

@@ -13,7 +13,7 @@ Workspace: WSL `/home/bbzorba/work/ESP32/ESP32C6-Zephyr-IoT-Projects` (moved fro
 | Living-room node | nRF54L15 DK, NCS/Zephyr + MCUboot | BLE peripheral `living-room-node` | TSL2591 light (I2C22 P1.12/P1.11, VIN on VDD); 6x HW390 soil moisture on VDD (S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115 AIN0-3 @0x48 on I2C22; N/A = 255 / -1) | BLE, LESC encrypted; heartbeat, lux, moisture every 60 s; **MQ-2 gas sensor on S6/P1.06 (AO via divider; node firmware 1.4.0)**: gas characteristic `a7c10005-1b2c-4d3e-8f90-6c6976696e67` (READ+NOTIFY, encrypted, 4 bytes: uint16 LE gas_mv, 0xFFFF = N/A; flags bit0 alarm, bit1 warm-up; reserved), notified every 60 s and at once on an alarm change; hub 1.4.0 subscribes optionally (node 1.3.x without it keeps working) (basak-plant-world-BLE 1.3.2: wired S2 Money Tree, S3 Peace Lily, S4 Monstera (mask 0x0E), S1 Snake Plant not wired (N/A); no console/logging in deployed builds (debug.conf); hub reads the link RSSI once a minute (living_room.rssi). 1.3.1: (light sensor missing -> lux sentinel 0xFFFFFFFF; hub reports lux -1 = N/A; per-header moisture calibration; was ble_plant_tracker): `CONFIG_APP_SAMPLE_INTERVAL_S`, TSL2591 powered down in between, LEDs off, hub link 400-500 ms interval / latency 3 / 8 s supervision timeout). OTA: mcumgr SMP over BLE (passkey-authenticated, 2nd connection) | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-BLE` |
 | Living-room node, Wi-Fi variant (**planned, not deployed**) | nRF54L15 DK + ESP-01S (ESP8266, Espressif AT firmware over UART), NCS/Zephyr + MCUboot | Wi-Fi station, MQTT client (no BLE, no hub in the path) | same sensors as the BLE node; sensor I2C on I2C22 (P1.12/P1.11), S1 P1.13/AIN6, S6 P1.06/AIN2, S2-S5 ADS1115; ESP-01S on UARTE00 (TX P2.08, RX P2.10, RST P2.06), TLS runs on the nRF | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/living_room/state` (JSON ts/fw/lux/moisture/rssi/uptime_s, every 60 s) and `.../living_room/status` (online, Last Will offline). Firmware basak-plant-world-WiFi 1.5.0, builds, untested on hardware (ESP-01S not yet connected). Replaces the BLE node + hub BLE central when deployed. | nRF54L15-Zephyr-BLE-Projects `applications/basak-plant-world-WiFi` |
 | i.MX node (Drone/Rover) | NXP FRDM i.MX 8M Plus, Linux + ArduPilot on the M7 | Reports board metrics and MAVLink values (M7 online, GPS fix/satellites, altitude, attitude, battery, sensor health) | CPU temp, Wi-Fi, M7 via RPMsg | **Direct MQTT (since 2026-12-14):** publishes itself to broker.hivemq.com:8883 (TLS) `rover/state` every 60 s (~45 values), `rover/history` (24 h M7/health strips) every 5 min, `rover/status` online/LWT; the website prefers it. **Still also** HTTP POST `/api/node` every 60 s, `X-Hub-Token` (16 sensors max), hub keeps a 24 h M7/health history (1.3.17+); redundant now, to be dropped in hub fw 1.3.19 | Python `/usr/bin/home_hub_node` (systemd `home-hub-node`, Yocto image, FRDM-iMX8MPlus-Yocto `apps/home_hub_node`) |
-| Study room node (bathroom node until 2026-12-24) | Renesas FPB-RX140 + ESP-01S (ESP8266 AT) + BME680 on a soldered stripboard shield (since 2026-12-25), Zephyr + MCUboot | Wi-Fi station, MQTT client (no hub in the path), powered over USB; awake about 9 s per minute, then ESP-01S off, CPU in software standby (woken by the low power timer), LEDs off; keeps 24 h of 5 min averages in its data flash | BME680 (temperature, humidity, pressure) on software I2C, P17 SDA / P16 SCL, 0x77 | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/study_room/state` (JSON node/fw/uptime_s/ts/rssi/period_s/env, every 60 s), `.../study_room/history` (24 h, 5 min averages), `.../study_room/log` (console log as text), `.../study_room/ota/cmd` + `ota/st` (encrypted firmware updates, MCUboot with rollback) and `.../study_room/status` (online, Last Will offline). Hub is not involved. | Renesas-RX140-Zephyr-LP-Applications `applications/study_room_node` |
+| Study room node (bathroom node until 2026-12-24) | Renesas FPB-RX140 + ESP-01S (ESP8266 AT) + BME680 on a soldered stripboard shield (since 2026-12-25), Zephyr + MCUboot | Wi-Fi station, MQTT client (no hub in the path), powered over USB; measures every 60 s with the ESP-01S off, connects for about 9 s every 5 min or on a clear change (2.2.0), in between CPU in software standby (woken by the low power timer), LEDs off; keeps 24 h of 5 min averages in its data flash | BME680 (temperature, humidity, pressure) on software I2C, P17 SDA / P16 SCL, 0x77 | Wi-Fi -> MQTT over TLS :8883 straight to the broker: retained `bbzorba/home-hub/v1/study_room/state` (JSON node/fw/uptime_s/ts/rssi/period_s/env, every 5 min or on a clear change), `.../study_room/history` (24 h, 5 min averages), `.../study_room/log` (console log as text), `.../study_room/ota/cmd` + `ota/st` (encrypted firmware updates, MCUboot with rollback) and `.../study_room/status` (online, Last Will offline). Hub is not involved. | Renesas-RX140-Zephyr-LP-Applications `applications/study_room_node` |
 | Website | GitHub Pages | Public live page | — | MQTT over WSS (browser subscribes) | bbzorba.github.io `/live` |
 
 ## Block diagram
@@ -35,7 +35,7 @@ flowchart LR
     HUB -- "MQTT over TLS :8883<br/>state every 60 s / history / status" --> BRK[("broker.hivemq.com")]
     NRFW["nRF54L15 + ESP-01S (ESP8266 AT)<br/>Wi-Fi node (planned, not deployed)"] -. "MQTT over TLS :8883<br/>living_room/state 60 s · living_room/status" .-> BRK
     IMX -- "MQTT over TLS :8883<br/>rover/state 60 s · rover/history 5 min · rover/status" --> BRK
-    STU["Study room node (BME680)<br/>RX140 + ESP-01S"] -- "MQTT over TLS :8883<br/>study_room/state 60 s · study_room/history 5 min · study_room/status (direct, no hub)" --> BRK
+    STU["Study room node (BME680)<br/>RX140 + ESP-01S"] -- "MQTT over TLS :8883<br/>study_room/state 5 min or on change · study_room/history 5 min · study_room/status (direct, no hub)" --> BRK
     BRK -- "WSS :8884" --> WEB["bbzorba.github.io/live<br/>Bedroom · Living room · Study room · Hub · 24 h charts"]
 ```
 
@@ -81,11 +81,11 @@ flowchart TD
     H --> A
 ```
 
-## Activity diagram (study room node, RX140 + ESP-01S + BME680, every 60 s)
+## Activity diagram (study room node, RX140 + ESP-01S + BME680, measures every 60 s, reports every 5 min or on a clear change)
 
 ```mermaid
 flowchart TD
-    A([Wake up]) --> B[Switch the ESP-01S on]
+    A([Report due]) --> B[Switch the ESP-01S on]
     B --> C{Wi-Fi, TLS, MQTT connected?}
     C -- no --> R[Wait 5..300 s, redo the broken layer<br/>ESP reset after 3 failures] --> C
     C -- yes --> D[Measure with the BME680]
@@ -93,7 +93,11 @@ flowchart TD
     E --> F{Update announced within 2 s?}
     F -- yes --> G[Receive it, restart on trial] --> A
     F -- no --> H[MQTT DISCONNECT, ESP-01S off]
-    H --> S[Software standby until the next minute,<br/>low power timer wakes the CPU] --> A
+    H --> S[Software standby for 60 s,<br/>low power timer wakes the CPU]
+    S --> M[Measure, ESP-01S stays off]
+    M --> N{5 min over, or changed by<br/>0.3 °C, 2 %RH or 1 hPa?}
+    N -- no --> S
+    N -- yes --> A
 ```
 
 ## Intervals and offline rule (hub 1.5.4, plant node 1.5.0)
@@ -112,6 +116,7 @@ flowchart TD
 | Broker connect | TCP and TLS 10 s each, CONNACK 20 s, then the next address of the name | `CONNACK_WAIT_MS` (mqtt_pub.c) |
 | Reboot if the MQTT thread hangs, or is connected without publishing (`mqtt-stuck`) | 15 min | `MQTT_STALL_S` (main.c) |
 | Reboot if no broker is reached at all (`net-stuck`); a slow or refusing broker is no reason to reboot | 60 min | `NET_STALL_S` (main.c) |
+| Study node: measure / report | 60 s / 300 s or on a clear change; the live page shows it offline after 2 * `period_s` + 60 s = 11 min | `APP_SAMPLE_S`, `CONFIG_APP_PERIOD_S`; `studyStaleS()` in `static/live.js` |
 | i.MX `rover/state` / `rover/history` | 60 s / every 5-min slot (both at once after a connect) | `STATE_S` in `/etc/default/home-hub-node` |
 | Live page: i.MX node offline (own topic) | `ts` 150 s old | `currentRover()` in `static/live.js` |
 
